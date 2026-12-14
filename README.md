@@ -10,12 +10,37 @@ Compétition Kaggle : https://www.kaggle.com/t/67d5a9bb422742799005c8b9449446e5
 ## Structure
 
 ```
-data/          données Kaggle + sources externes (non versionné)
-docs/          sujet, rapport
-notebooks/     exploration
-src/           code (classe Model : fit / predict)
-submissions/   fichiers de soumission Kaggle (non versionné)
+data/                  données Kaggle (non versionné)
+  train/               39 stations : stations.csv, daily/, hourly/
+  test/                53 stations, années de test, dh et h vides
+  sample_submission.csv
+  code_kit/            kit d'origine + petit jeu d'essai (sample/)
+docs/                  sujet, README du kit (code_kit_README.md)
+notebooks/             exploration
+src/                   dossier à rendre : model.py (classe Model), requirements.txt
+run.py                 script du kit, utilisé par les organisateurs pour relancer le code
+submissions/           fichiers de soumission Kaggle (non versionné)
 ```
+
+## Mise en route
+
+```bash
+# données (compétition Kaggle : hackathon-2-ia-2026, jeton d'API requis)
+kaggle competitions download hackathon-2-ia-2026 -p data && unzip -q data/*.zip -d data
+
+# environnement
+uv venv --python 3.12 .venv && uv pip install -p .venv/bin/python -r src/requirements.txt
+
+# vérification sur le jeu d'essai du kit
+.venv/bin/python run.py --team src --train data/code_kit/sample/train \
+    --test data/code_kit/sample/test --out submissions/sample_check.csv
+
+# entraînement complet
+.venv/bin/python run.py --team src --train data/train --test data/test --out submissions/pred.csv
+```
+
+Le fichier produit par `run.py` a les colonnes `station_id,date,dh` ; Kaggle attend
+`id,dh` avec `id = <station_id>_<date>` (voir `data/sample_submission.csv`).
 
 ## L'essentiel du sujet
 
