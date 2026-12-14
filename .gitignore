@@ -1,0 +1,26 @@
+# Données et sorties (ne pas versionner : données distribuées via Kaggle)
+data/
+submissions/
+*.csv
+*.parquet
+*.nc
+*.zip
+
+# Modèles
+*.pkl
+*.joblib
+*.pt
+*.ckpt
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Divers
+.DS_Store
+.env
+kaggle.json
