@@ -292,6 +292,19 @@ parameters and no learning it matches the baseline of the kit, which confirms th
 governed by rain, humidity and radiation at the hourly scale. It does not add to the stacked model
 because the hourly model learns the same dynamics from the data.
 
+\paragraph{Variant weighted towards recent years (v3).} Following the literature on physical models
+\cite{sentelhas2006}, we added hourly variables to the tree hourly model: dew-point depression at the
+height of the sensor (unsheltered temperature minus dew point), hourly clearness index carried into
+the night, estimated net radiation and a Penman--Monteith latent heat flux of a wet surface. We also
+lengthened the daily model (800 trees, 30\,\% of the variables per tree) and gave a weight of 0.25 to
+training days before 2019 (switches \code{physical\_features} and \code{recent\_weighting}). With the
+full protocol of Table~\ref{tab:ablation}, this variant scores 2.92~h over all years (2.88~h for the
+complete model above) but 2.38~h instead of 2.41~h on 2021--2025, with 23 of 35 stations improved
+(mean difference $-0.033 \pm 0.011$~h). It trades accuracy on the old, less reliable years for
+accuracy on years close to the test years. A longer daily model, a richer neural network (16 inputs,
+12 epochs), station climate normals, removing the coordinates and a Huber loss brought nothing or
+degraded the score.
+
 \section{Limits and next steps}
 
 \begin{itemize}
@@ -333,6 +346,7 @@ team: what was reviewed, changed or written by the team members.]}
 \bibitem{fp} Furusho-Percot C. \emph{et al.} (2025). French agroclimatic research network dataset. \emph{Data in Brief} 61, 111809.
 \bibitem{lgbm} Ke G. \emph{et al.} (2017). LightGBM: a highly efficient gradient boosting decision tree. \emph{NeurIPS}.
 \bibitem{mu} Monteith J.\,L., Unsworth M.\,H. (2013). \emph{Principles of Environmental Physics}, 4th ed. Academic Press.
+\bibitem{sentelhas2006} P.~C. Sentelhas et al. Evaluation of a Penman--Monteith approach to provide ``reference'' and crop canopy leaf wetness duration estimates. \emph{Agricultural and Forest Meteorology}, 141:105--117, 2006.
 \end{thebibliography}}
 
 \end{document}
