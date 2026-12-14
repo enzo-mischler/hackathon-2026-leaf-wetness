@@ -34,8 +34,8 @@ import neural
 
 NIGHT_HOURS = (1, 2, 3, 4, 5, 6, 7, 22, 23, 24)
 
-DAILY_PARAMS = dict(objective="l1", learning_rate=0.05, n_estimators=600, num_leaves=63,
-                    min_child_samples=100, colsample_bytree=0.5, subsample=0.8, subsample_freq=1,
+DAILY_PARAMS = dict(objective="l1", learning_rate=0.05, n_estimators=800, num_leaves=63,
+                    min_child_samples=100, colsample_bytree=0.3, subsample=0.8, subsample_freq=1,
                     reg_lambda=1.0, verbose=-1)
 HOURLY_PARAMS = dict(objective="cross_entropy", learning_rate=0.1, n_estimators=300, num_leaves=127,
                      min_child_samples=200, colsample_bytree=0.7, subsample=0.5, subsample_freq=1,
@@ -69,11 +69,16 @@ def _hourly_outputs(keys, p):
 
 class Model:
     def __init__(self, hourly_features=True, hourly_stacking=True, neural_hourly=True, label_cleaning=True,
+                 physical_features=True, recent_weighting=True, old_weight=0.25, recent_from=2019,
                  n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1):
         self.hourly_features = hourly_features      # contribution 1
         self.hourly_stacking = hourly_stacking      # contribution 2
         self.neural_hourly = neural_hourly          # contribution 3
         self.label_cleaning = label_cleaning        # contribution 4
+        self.physical_features = physical_features  # physics-based hourly variables (features.PHYSICAL)
+        self.recent_weighting = recent_weighting    # training days before recent_from weigh old_weight
+        self.old_weight = old_weight
+        self.recent_from = recent_from
         self.n_folds = n_folds
         self.cleaning_window = cleaning_window      # days
         self.cleaning_threshold = cleaning_threshold  # hours
@@ -84,9 +89,10 @@ class Model:
 
     def _tables(self, folder):
         need_hourly = self.hourly_features or self.hourly_stacking or self.neural_hourly
-        ht = F.hourly_table(F.read_hourly(folder)) if need_hourly else None
+        st = F.read_stations(folder)
+        ht = F.hourly_table(F.read_hourly(folder), st if self.physical_features else None) if need_hourly else None
         agg = F.daily_from_hourly(ht) if need_hourly else None
-        return F.daily_table(F.read_daily(folder), F.read_stations(folder), agg), ht
+        return F.daily_table(F.read_daily(folder), st, agg), ht
 
     def _daily_features(self, table):
         cols = F.daily_feature_names(table)
@@ -143,13 +149,16 @@ class Model:
         self.daily_cols_ = self._daily_features(d)
         X, y = d[self.daily_cols_], d.dh.values
         keep = np.ones(len(d), dtype=bool)
+        # the sensors are more reliable in recent years, and the test years are recent
+        w = np.where(d.date.dt.year.values >= self.recent_from, 1.0, self.old_weight) \
+            if self.recent_weighting else np.ones(len(d))
 
         if self.label_cleaning:
             # first pass: what do the other stations predict for each station?
             oof = np.zeros(len(d))
             for i in range(k):
                 te = folds == i
-                oof[te] = self._lgb(DAILY_PARAMS).fit(X[~te], y[~te]).predict(X[te])
+                oof[te] = self._lgb(DAILY_PARAMS).fit(X[~te], y[~te], sample_weight=w[~te]).predict(X[te])
             res = pd.DataFrame({"station_id": d.station_id.values, "date": d.date.values,
                                 "res": y - np.clip(oof, 0, 24)})
             drift = np.zeros(len(d))
@@ -162,7 +171,7 @@ class Model:
             self.n_discarded_ = int((~keep).sum())
 
         self.n_train_ = int(keep.sum())
-        self.daily_model_ = self._lgb(DAILY_PARAMS).fit(X[keep], y[keep])
+        self.daily_model_ = self._lgb(DAILY_PARAMS).fit(X[keep], y[keep], sample_weight=w[keep])
         return self
 
     # ------------------------------------------------------------------ predict

@@ -36,8 +36,9 @@ def main():
     params = json.loads(a.params)
 
     t0 = time.time()
-    ht = F.hourly_table(F.read_hourly(a.train))
-    d = F.daily_table(F.read_daily(a.train), F.read_stations(a.train), F.daily_from_hourly(ht))
+    st = F.read_stations(a.train)
+    ht = F.hourly_table(F.read_hourly(a.train), st if params.get("physical_features", True) else None)
+    d = F.daily_table(F.read_daily(a.train), st, F.daily_from_hourly(ht))
     fold = _station_folds(d.station_id.values, a.folds, a.seed)
     hfold = ht.station_id.map(pd.Series(fold, index=d.station_id.values).groupby(level=0).first()).values
     print(f"tables built in {time.time() - t0:.0f} s ; params {params}", flush=True)
@@ -64,6 +65,8 @@ def main():
     print(f"MAE, mean of mainland stations   : {main_.mean():.3f} h  (min {main_.min():.2f}, max {main_.max():.2f})")
     print("MAE by year (mainland)           : " +
           ", ".join(f"{y}: {v:.2f}" for y, v in pm.groupby(pm.date.str[:4]).err.mean().items()))
+    recent = pm[pm.date.str[:4].astype(int) >= 2021]
+    print(f"MAE, mainland stations, 2021+    : {recent.groupby('station_id').err.mean().mean():.3f} h")
     if a.out:
         p.to_csv(a.out, index=False)
 

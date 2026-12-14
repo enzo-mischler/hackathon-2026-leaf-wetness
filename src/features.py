@@ -96,7 +96,7 @@ def _max_run(m):
 
 # ----------------------------------------------------------------------------- hourly features
 
-def _station_hourly(h):
+def _station_hourly(h, lat=None, lon=None, alt=None):
     """Hourly features of one station, on a complete hourly timeline (missing hours are NaN)."""
     d = pd.to_datetime(h.date_j)
     d0 = d.min()
@@ -145,6 +145,8 @@ def _station_hourly(h):
     f["run_dry"] = np.minimum(_run_length(~((np.nan_to_num(u) >= 85) | rain)), 48)
     hour = np.tile(np.arange(1, 25, dtype=np.float32), n_days)
     doy = np.repeat((d0 + pd.to_timedelta(np.arange(n_days), "D")).dayofyear.values, 24)
+    if lat is not None:
+        f.update(_physical(v, f["td"], hour, doy, lat, lon, alt))
     f["hour"] = hour
     f["doy_sin"] = np.sin(2 * np.pi * doy / 365.25).astype(np.float32)
     f["doy_cos"] = np.cos(2 * np.pi * doy / 365.25).astype(np.float32)
@@ -162,11 +164,58 @@ def _station_hourly(h):
     return out[present].reset_index(drop=True)
 
 
-def hourly_table(hourly):
-    """Hourly feature table: one row per station and hour, columns station_id, date, h + features."""
+PHYSICAL = ["kt_h", "kt_prev", "kt_next", "rn_est", "le_pm", "i5_td", "i5_td_m1", "i5_td_p1", "i5_td_min6"]
+
+
+def _physical(v, td, hour, doy, lat, lon, alt):
+    """Variables taken from the physical models of leaf wetness (hours are UTC).
+
+    i5_td   dew-point depression at the height of the wetness sensor (unsheltered temperature)
+    kt_*    hourly clearness index (global radiation / extraterrestrial radiation); at night, the
+            last and the next daytime values stand for the cloudiness
+    rn_est  net radiation estimated from global radiation, temperature, humidity and clearness
+    le_pm   Penman-Monteith latent heat flux of a wet surface (negative: condensation, i.e. dew)
+    """
+    t, u, rg = v["t"], v["u"], v["rg"]
+    lat_r = np.radians(lat)
+    decl = 0.409 * np.sin(2 * np.pi * doy / 365 - 1.39)
+    dr = 1 + 0.033 * np.cos(2 * np.pi * doy / 365)
+    omega = np.radians(15 * ((hour - 0.5) + lon / 15 - 12))
+    cosz = np.sin(lat_r) * np.sin(decl) + np.cos(lat_r) * np.cos(decl) * np.cos(omega)
+    ra = 1367 * dr * np.clip(cosz, 0, None)                     # W/m2
+    rg_w = rg * 2.778                                           # J/cm2 per hour -> W/m2
+    with np.errstate(all="ignore"):
+        kt = np.where(cosz > 0.17, np.clip(rg_w / np.maximum(ra, 1), 0, 1.2), np.nan)
+        kt_s = pd.Series(kt)
+        kt_prev, kt_next = kt_s.ffill(limit=18).values, kt_s.bfill(limit=18).values
+        es = 0.6108 * np.exp(17.27 * t / (t + 237.3))           # kPa
+        ea = es * np.clip(u, 1, 100) / 100
+        cloud = np.clip(np.nan_to_num(np.where(np.isfinite(kt), kt, kt_prev), nan=0.5) / 0.75, 0.3, 1.0)
+        ln = -5.67e-8 * (t + 273.16) ** 4 * (0.34 - 0.14 * np.sqrt(np.clip(ea, 0.01, None))) * (1.35 * cloud - 0.35)
+        rn = 0.77 * np.nan_to_num(rg_w) + ln
+        gamma = 0.000665 * 101.3 * ((293 - 0.0065 * alt) / 293) ** 5.26
+        slope = 4098 * es / (t + 237.3) ** 2
+        wind = np.clip(np.nan_to_num(v["vt"] / 3.6, nan=1.5), 0.2, None) * 0.6
+        le = (slope * rn + 1.2 * 1013 * (es - ea) * 10 * wind / 120.0) / (slope + gamma)
+        i5_td = v["i5"] - td
+        out = {"kt_h": kt, "kt_prev": kt_prev, "kt_next": kt_next, "rn_est": rn, "le_pm": le, "i5_td": i5_td,
+               "i5_td_m1": _shift(i5_td, 1), "i5_td_p1": _shift(i5_td, -1),
+               "i5_td_min6": pd.Series(i5_td).rolling(6, min_periods=1).min().values}
+    return {k: np.asarray(a, dtype=np.float32) for k, a in out.items()}
+
+
+def hourly_table(hourly, stations=None):
+    """Hourly feature table: one row per station and hour, columns station_id, date, h + features.
+
+    With the station table, the physical variables (PHYSICAL) are added.
+    """
     parts = []
+    st = None if stations is None else stations.set_index("station_id")
     for sid, h in hourly.groupby("station_id", sort=True):
-        p = _station_hourly(h)
+        if st is not None and sid in st.index:
+            p = _station_hourly(h, float(st.latitude[sid]), float(st.longitude[sid]), float(st.altitude[sid]))
+        else:
+            p = _station_hourly(h)
         p.insert(0, "station_id", sid)
         parts.append(p)
     return pd.concat(parts, ignore_index=True)
