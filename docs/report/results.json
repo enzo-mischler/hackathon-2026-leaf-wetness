@@ -1,21 +1,21 @@
 {
- "provisional": true,
  "ablation": [
   [
-   "Kit baseline variables",
-   3.38
+   "Baseline of the code kit",
+   3.465
   ],
   [
-   "+ hourly aggregates",
-   3.06
+   "Without the three contributions",
+   3.23
   ],
   [
-   "+ hourly wetness model",
-   2.99
-  ],
-  [
-   "+ label cleaning",
-   2.98
+   "Complete model",
+   2.942
   ]
+ ],
+ "missing": [
+  "cv_no_stacking",
+  "cv_no_cleaning",
+  "cv_no_hourly_features"
  ]
 }

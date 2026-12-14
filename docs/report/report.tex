@@ -9,6 +9,8 @@
 \usepackage{xcolor}
 \usepackage[font=small,labelfont=bf,skip=4pt]{caption}
 \usepackage[colorlinks=true,linkcolor=black,urlcolor=blue!60!black]{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
 \usepackage{titlesec}
 \titlespacing*{\section}{0pt}{9pt}{4pt}
 \titlespacing*{\subsection}{0pt}{6pt}{3pt}
@@ -80,7 +82,8 @@ the test folders, and nothing is computed from test data during training.
 ranges (for instance air temperature outside $[-35, 50]$\,\textdegree C, hourly rain above 100~mm)
 are set to missing. Each station is placed on a complete hourly timeline, so that lags across a gap
 (such as the withheld year 2024) are missing instead of wrong. For each hour we compute 55 variables:
-the raw inputs; the dew point and the dew-point depression (Magnus formula); the difference between
+the raw inputs; the dew point $T_d$ and the dew-point depression $t-T_d$ (Magnus formula, $T_d = 243.04\,\gamma/(17.625-\gamma)$ with
+$\gamma=\ln(u/100)+17.625\,t/(243.04+t)$); the difference between
 air and near-ground temperature; values of humidity, rain, radiation and dew-point depression in the
 previous and following hours; rain accumulated over the last 3 to 24 hours; time since the last
 rain and until the next one; the length of the current run of humid hours and of dry hours; the hour
@@ -98,7 +101,28 @@ imputation is learned. Days without a measured wetness duration are not used for
 
 \section{Model}
 
-The model has two levels (\code{src/model.py}), both gradient-boosted trees (LightGBM).
+The model has two levels (\code{src/model.py}, Figure~\ref{fig:pipeline}), both gradient-boosted
+trees (LightGBM~\cite{lgbm}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=0.45cm and 0.55cm,
+  b/.style={draw=black!45,rounded corners=2pt,align=center,font=\scriptsize,minimum height=0.9cm,text width=2.55cm},
+  c/.style={b,draw=blue!55!black,fill=blue!7},
+  a/.style={-{Stealth[length=1.8mm]},semithick,black!70}]
+\node[b] (h) {Hourly files\\range filter, full timeline};
+\node[c,right=of h] (hm) {\textbf{Hourly model}\\wet fraction of each hour\\(out-of-fold by station)};
+\node[c,right=of hm] (agg) {\textbf{Hourly-derived}\\daily variables};
+\node[b,below=of h] (d) {Daily files\\40 inputs, lags, calendar};
+\node[c,below=of hm] (cl) {\textbf{Label cleaning}\\cross-station residual drift};
+\node[b,below=of agg] (m) {Daily model, absolute error\\$\widehat{\mathrm{dh}}\in[0,24]$};
+\draw[a] (h)--(hm); \draw[a] (hm)--(agg); \draw[a] (agg)--(m); \draw[a] (d)--(cl); \draw[a] (cl)--(m);
+\draw[a] (h.north) -- ++(0,0.28) -| (agg.north);
+\end{tikzpicture}
+\caption{Pipeline. In blue, the three original contributions, each of which can be disabled.}
+\label{fig:pipeline}
+\end{figure}
 
 \textbf{Hourly level.} A first model predicts the wet fraction of each hour from the 55 hourly
 variables, with a cross-entropy loss (3.3~million hours). It learns the physics at the scale where
@@ -144,6 +168,7 @@ since all the test stations are in mainland France and each climate type has the
 Model & MAE (h) \\
 \midrule
 Constant prediction (median of the training set) & \maeMedian \\
+Humidity rule: $\widehat{\mathrm{dh}}$ = hours with relative humidity $\geq 90\%$ (\code{u9}) & \maeRule \\
 Baseline of the code kit (12 daily variables, position, calendar) & \maeKit \\
 \textbf{Our model} & \textbf{\maeFull} \\
 \bottomrule
@@ -152,8 +177,8 @@ Baseline of the code kit (12 daily variables, position, calendar) & \maeKit \\
 \label{tab:results}
 \end{table}
 
-Our model reaches \maeFull~h, against \maeKit~h for the baseline of the kit
-(Table~\ref{tab:results}). The error varies strongly from one station to another, from \maeMin~h to
+Our model reaches \maeFull~h, against \maeKit~h for the baseline of the kit and \maeRule~h for
+the usual humidity-threshold rule (Table~\ref{tab:results}). The error varies strongly from one station to another, from \maeMin~h to
 \maeMax~h (Figure~\ref{fig:results}, right).
 
 \textbf{Where the remaining error comes from.} A large part of it is not weather. The days where the
@@ -221,6 +246,9 @@ same configurations will be added on Thursday.}
 \section{Limits and next steps}
 
 \begin{itemize}
+\item \textbf{No explicit physics.} A calibrated hourly leaf water balance (rain and dew filling a
+reservoir, evaporation emptying it~\cite{mu}) is a natural additional input for the hourly model;
+it has been proposed in the team but not yet evaluated on the real data.
 \item \textbf{No external data yet.} Reanalyses (ERA5-Land dew point, soil moisture, cloud cover)
 could inform dew formation, which the station inputs describe only indirectly.
 \item \textbf{Validation by station only.} The test years are also unseen years; a validation that
@@ -230,9 +258,20 @@ cannot help with failures in the test labels.
 \item \textbf{A single model.} No ensembling over seeds or model families has been tried.
 \end{itemize}
 
-\section{External data}
+\section{Reproducibility, compliance and external data}
 
-None. The model uses only the data distributed on Kaggle.
+\begin{itemize}
+\item \textbf{Interface.} \code{src/model.py} defines \code{Model} with \code{fit} and \code{predict} as
+required by the code kit, and runs unchanged with the kit's \code{run.py}, with each contribution
+enabled or disabled. Package versions are pinned in \code{src/requirements.txt}; seeds are fixed.
+\item \textbf{Commands.} \code{python run.py -{}-team src -{}-train data/train -{}-test data/test} for the
+submission; \code{python scripts/cv.py -{}-params '\{"label\_cleaning": false\}'} for a cross-validated
+ablation.
+\item \textbf{Rules.} No data from the test stations and no data from 2024 or 2026 are used in
+\code{fit}; the inputs of the test years are only read by \code{predict}. Hyperparameters were fixed
+without looking at any Kaggle score.
+\item \textbf{External data.} None: the model uses only the data distributed on Kaggle~\cite{fp}.
+\end{itemize}
 
 \section{Declaration of the use of generative AI}
 
@@ -240,5 +279,12 @@ Claude Code (Anthropic, model Claude Fable 5.2) was used throughout this work: t
 to write the feature engineering, the model, the cross-validation and figure scripts, to run the
 experiments reported here, and to write a first draft of this report. \emph{[To be completed by the
 team: what was reviewed, changed or written by the team members.]}
+
+{\small
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}
+\bibitem{fp} Furusho-Percot C. \emph{et al.} (2025). French agroclimatic research network dataset. \emph{Data in Brief} 61, 111809.
+\bibitem{lgbm} Ke G. \emph{et al.} (2017). LightGBM: a highly efficient gradient boosting decision tree. \emph{NeurIPS}.
+\bibitem{mu} Monteith J.\,L., Unsworth M.\,H. (2013). \emph{Principles of Environmental Physics}, 4th ed. Academic Press.
+\end{thebibliography}}
 
 \end{document}

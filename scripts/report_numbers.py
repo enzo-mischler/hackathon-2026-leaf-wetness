@@ -54,12 +54,13 @@ def kit_baseline():
     main = ~d.station_id.str.startswith("97").values
     sid = d.station_id.values[main]
     per = lambda e: pd.Series(e[main]).groupby(sid).mean().mean()  # noqa: E731
-    return per(np.abs(p - y)), per(np.abs(c - y)), len(d)
+    rule = np.clip(d.u9.fillna(0).values, 0, 24)        # hours with relative humidity >= 90 %
+    return per(np.abs(p - y)), per(np.abs(c - y)), per(np.abs(rule - y)), len(d)
 
 
 def main():
-    kit, const, n_days = kit_baseline()
-    macros = {"maeKit": f"{kit:.2f}", "maeMedian": f"{const:.2f}"}
+    kit, const, rule, n_days = kit_baseline()
+    macros = {"maeKit": f"{kit:.2f}", "maeMedian": f"{const:.2f}", "maeRule": f"{rule:.2f}"}
     scores, missing = {}, []
     for key, name in RUNS.items():
         r = mainland_mae(read_log(name))
