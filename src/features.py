@@ -1,0 +1,283 @@
+"""Reading of the distributed data and feature engineering (daily table and hourly table).
+
+Everything here only uses the input variables: nothing is learned from the data, so the same
+functions are applied to the training folder and to the test folder.
+"""
+import glob
+import os
+
+import numpy as np
+import pandas as pd
+
+HOURLY_INPUTS = ["i5", "par_h", "rg", "rr", "t", "u", "u8", "u9", "vt", "vx"]
+# plausible ranges: the hourly data are not filtered by INRAE, values outside become missing
+HOURLY_RANGE = {"t": (-35, 50), "i5": (-35, 60), "u": (0, 100), "rr": (0, 100), "rg": (0, 450),
+                "par_h": (0, 400), "vx": (0, 50), "vt": (0, 60), "u8": (0, 1), "u9": (0, 1)}
+NIGHT = np.r_[0:7, 21:24]   # hours 1-7 and 22-24
+DAY = np.r_[7:21]
+
+
+# ----------------------------------------------------------------------------- reading
+
+def read_stations(folder):
+    return pd.read_csv(os.path.join(folder, "stations.csv"), dtype={"station_id": str})
+
+
+def _read_folder(folder, sub):
+    files = sorted(glob.glob(os.path.join(folder, sub, "*.csv")))
+    return pd.concat([pd.read_csv(f, dtype={"station_id": str}) for f in files], ignore_index=True)
+
+
+def read_daily(folder):
+    d = _read_folder(folder, "daily")
+    d["date"] = pd.to_datetime(d.date_j)
+    return d.sort_values(["station_id", "date"]).reset_index(drop=True)
+
+
+def read_hourly(folder):
+    return _read_folder(folder, "hourly")
+
+
+# ----------------------------------------------------------------------------- small helpers
+
+def _shift(a, k):
+    """out[i] = a[i - k] (k > 0: past value, k < 0: future value)."""
+    out = np.full(a.shape, np.nan, dtype=np.float32)
+    if k > 0:
+        out[k:] = a[:-k]
+    elif k < 0:
+        out[:k] = a[-k:]
+    else:
+        out[:] = a
+    return out
+
+
+def _past_sum(a, w):
+    """Sum over the w last values, current one included (missing counted as 0)."""
+    c = np.cumsum(np.nan_to_num(a, nan=0.0), dtype=np.float64)
+    out = c.copy()
+    out[w:] = c[w:] - c[:-w]
+    return out.astype(np.float32)
+
+
+def _next_sum(a, w):
+    """Sum over the w next values, current one excluded."""
+    return _shift(_past_sum(a[::-1], w)[::-1], -1)
+
+
+def _since(mask, cap=72):
+    """Number of steps since the last True (cap if none)."""
+    n = len(mask)
+    idx = np.where(mask, np.arange(n), -10 ** 6)
+    return np.minimum(np.arange(n) - np.maximum.accumulate(idx), cap).astype(np.float32)
+
+
+def _run_length(mask):
+    """Length of the current run of True ending at each position."""
+    n = len(mask)
+    idx = np.where(~mask, np.arange(n), -1)
+    return (np.arange(n) - np.maximum.accumulate(idx)).astype(np.float32)
+
+
+def _dew_point(t, u):
+    g = np.log(np.clip(u, 1, 100) / 100.0) + 17.625 * t / (243.04 + t)
+    return 243.04 * g / (17.625 - g)
+
+
+def _max_run(m):
+    """Longest run of True along axis 1 of a (days, 24) boolean matrix."""
+    run = np.zeros(m.shape[0], dtype=np.float32)
+    best = np.zeros(m.shape[0], dtype=np.float32)
+    for j in range(m.shape[1]):
+        run = (run + 1) * m[:, j]
+        best = np.maximum(best, run)
+    return best
+
+
+# ----------------------------------------------------------------------------- hourly features
+
+def _station_hourly(h):
+    """Hourly features of one station, on a complete hourly timeline (missing hours are NaN)."""
+    d = pd.to_datetime(h.date_j)
+    d0 = d.min()
+    n_days = (d.max() - d0).days + 1
+    pos = ((d - d0).dt.days.values * 24 + h.heure.values - 1).astype(np.int64)
+    n = n_days * 24
+
+    def series(col):
+        a = np.full(n, np.nan, dtype=np.float32)
+        a[pos] = h[col].values
+        if col in HOURLY_RANGE:
+            lo, hi = HOURLY_RANGE[col]
+            a[(a < lo) | (a > hi)] = np.nan
+        return a
+
+    v = {c: series(c) for c in HOURLY_INPUTS}
+    u, t, rr, rg, vx = v["u"], v["t"], v["rr"], v["rg"], v["vx"]
+    f = dict(v)
+    f["td"] = _dew_point(t, u).astype(np.float32)
+    f["dpd"] = t - f["td"]                                  # dew-point depression
+    f["t_i5"] = t - v["i5"]
+    rain = np.nan_to_num(rr) > 0
+    for k in (1, 2, 3, 6):
+        f[f"u_m{k}"], f[f"u_p{k}"] = _shift(u, k), _shift(u, -k)
+    for k in (1, 3):
+        f[f"dpd_m{k}"], f[f"dpd_p{k}"] = _shift(f["dpd"], k), _shift(f["dpd"], -k)
+    for k in (1, 2):
+        f[f"rr_m{k}"], f[f"rr_p{k}"] = _shift(rr, k), _shift(rr, -k)
+        f[f"rg_m{k}"], f[f"rg_p{k}"] = _shift(rg, k), _shift(rg, -k)
+    for w in (3, 6, 12, 24):
+        f[f"rr_past{w}"] = _past_sum(rr, w)
+    f["rr_next3"] = _next_sum(rr, 3)
+    f["since_rain"] = _since(rain)
+    f["until_rain"] = _since(rain[::-1])[::-1]
+    f["u_past3"] = _past_sum(u, 3) / 3
+    f["u_past6"] = _past_sum(u, 6) / 6
+    f["u_next3"] = _next_sum(u, 3) / 3
+    f["u9_past6"] = _past_sum(v["u9"], 6)
+    f["rg_past3"] = _past_sum(rg, 3)
+    f["rg_next3"] = _next_sum(rg, 3)
+    f["dt1"] = t - _shift(t, 1)
+    f["du1"] = u - _shift(u, 1)
+    f["vx_m1"] = _shift(vx, 1)
+    f["vx_past3"] = _past_sum(vx, 3) / 3
+    f["run_u90"] = np.minimum(_run_length(np.nan_to_num(u) >= 90), 24)
+    f["run_dry"] = np.minimum(_run_length(~((np.nan_to_num(u) >= 85) | rain)), 48)
+    hour = np.tile(np.arange(1, 25, dtype=np.float32), n_days)
+    doy = np.repeat((d0 + pd.to_timedelta(np.arange(n_days), "D")).dayofyear.values, 24)
+    f["hour"] = hour
+    f["doy_sin"] = np.sin(2 * np.pi * doy / 365.25).astype(np.float32)
+    f["doy_cos"] = np.cos(2 * np.pi * doy / 365.25).astype(np.float32)
+
+    target = np.full(n, np.nan, dtype=np.float32)
+    if "h" in h:
+        target[pos] = h.h.values
+        target[(target < 0) | (target > 1)] = np.nan
+    present = np.zeros(n, dtype=bool)
+    present[pos] = True
+    dates = np.repeat((d0 + pd.to_timedelta(np.arange(n_days), "D")).values, 24)
+    out = pd.DataFrame(f)
+    out.insert(0, "h", target)
+    out.insert(0, "date", dates)
+    return out[present].reset_index(drop=True)
+
+
+def hourly_table(hourly):
+    """Hourly feature table: one row per station and hour, columns station_id, date, h + features."""
+    parts = []
+    for sid, h in hourly.groupby("station_id", sort=True):
+        p = _station_hourly(h)
+        p.insert(0, "station_id", sid)
+        parts.append(p)
+    return pd.concat(parts, ignore_index=True)
+
+
+HOURLY_FEATURES_EXCLUDED = ("station_id", "date", "h")
+
+
+def hourly_feature_names(ht):
+    return [c for c in ht.columns if c not in HOURLY_FEATURES_EXCLUDED]
+
+
+# ----------------------------------------------------------------------------- daily features
+
+def daily_from_hourly(ht):
+    """Daily aggregates of the hourly inputs: one row per station and day."""
+    ht = ht.sort_values(["station_id", "date", "hour"])
+    key = ht[["station_id", "date"]].drop_duplicates().reset_index(drop=True)
+    full = key.merge(pd.DataFrame({"hour": np.arange(1, 25, dtype=np.float32)}), how="cross")
+    cols = ["u", "t", "rr", "rg", "vx", "dpd", "u9", "t_i5", "since_rain", "run_dry"]
+    full = full.merge(ht[["station_id", "date", "hour"] + cols], on=["station_id", "date", "hour"], how="left")
+    m = {c: full[c].values.reshape(-1, 24).astype(np.float32) for c in cols}
+    u, rr, dpd, vx, rg = m["u"], m["rr"], m["dpd"], m["vx"], m["rg"]
+    u0, rr0 = np.nan_to_num(u), np.nan_to_num(rr)
+    rain = rr0 > 0
+    f = {}
+    with np.errstate(all="ignore"):
+        import warnings
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for th in (70, 80, 85, 90, 95, 98):
+            f[f"hu_ge{th}"] = (u0 >= th).sum(1)
+        f["hu_night_mean"], f["hu_day_mean"] = np.nanmean(u[:, NIGHT], 1), np.nanmean(u[:, DAY], 1)
+        f["hu_night_min"] = np.nanmin(u[:, NIGHT], 1)
+        f["hu_run90"] = _max_run(u0 >= 90)
+        f["hu_run80"] = _max_run(u0 >= 80)
+        for th in (0.5, 1, 2, 3, 5):
+            f[f"hdpd_lt{th}"] = (dpd < th).sum(1)
+        f["hdpd_min"], f["hdpd_mean"] = np.nanmin(dpd, 1), np.nanmean(dpd, 1)
+        f["hdpd_night_mean"] = np.nanmean(dpd[:, NIGHT], 1)
+        f["hrr_hours"] = rain.sum(1)
+        f["hrr_hours_night"], f["hrr_hours_day"] = rain[:, NIGHT].sum(1), rain[:, DAY].sum(1)
+        f["hrr_max"] = np.nanmax(rr, 1)
+        f["hrr_first"] = np.where(rain.any(1), rain.argmax(1), 24)
+        f["hrr_last"] = np.where(rain.any(1), 23 - rain[:, ::-1].argmax(1), -1)
+        f["hwet_proxy"] = ((u0 >= 90) | rain).sum(1)
+        f["hwet_proxy87"] = ((u0 >= 87) | (m["since_rain"] <= 2)).sum(1)
+        f["hwet_run"] = _max_run((u0 >= 87) | rain)
+        f["hsince_le3"], f["hsince_le6"] = (m["since_rain"] <= 3).sum(1), (m["since_rain"] <= 6).sum(1)
+        f["hdry_run_end"] = m["run_dry"][:, -1]
+        f["hvx_night_mean"], f["hvx_mean"] = np.nanmean(vx[:, NIGHT], 1), np.nanmean(vx, 1)
+        f["hcalm_humid"] = ((vx < 1.5) & (u0 >= 85)).sum(1)
+        f["hrg_morning"] = np.nansum(rg[:, 6:11], 1)
+        f["hrg_hours"] = (np.nan_to_num(rg) > 5).sum(1)
+        f["ht_i5_night"] = np.nanmean(m["t_i5"][:, NIGHT], 1)
+        f["hu9_night"], f["hu9_day"] = np.nansum(m["u9"][:, NIGHT], 1), np.nansum(m["u9"][:, DAY], 1)
+        f["hu_valid"] = np.isfinite(u).sum(1)
+        for j in range(24):
+            f[f"hu_h{j + 1:02d}"] = u[:, j]
+        for j in range(0, 24, 3):                      # 3-hourly rain and dew-point depression
+            f[f"hrr_b{j // 3}"] = rr0[:, j:j + 3].sum(1)
+            f[f"hdpd_b{j // 3}"] = np.nanmean(dpd[:, j:j + 3], 1)
+    out = pd.DataFrame({k: np.asarray(a, dtype=np.float32) for k, a in f.items()})
+    return pd.concat([key, out], axis=1)
+
+
+def _day_length(lat, doy):
+    decl = 0.409 * np.sin(2 * np.pi * doy / 365.25 - 1.39)
+    x = np.clip(-np.tan(np.radians(lat)) * np.tan(decl), -1, 1)
+    return 24 / np.pi * np.arccos(x)
+
+
+LAGGED = ["rr", "u9", "um", "tm", "rg", "hwet_proxy", "hu_night_mean", "hrr_hours"]
+
+
+def daily_table(daily, stations, hourly_feats=None):
+    """Daily table: distributed daily inputs, station description, calendar, hourly aggregates, lags."""
+    d = daily.copy()
+    if "date" not in d:
+        d["date"] = pd.to_datetime(d.date_j)
+    d = d.merge(stations[["station_id", "altitude", "longitude", "latitude"]], on="station_id", how="left")
+    if hourly_feats is not None:
+        d = d.merge(hourly_feats, on=["station_id", "date"], how="left")
+    d = d.sort_values(["station_id", "date"]).reset_index(drop=True)
+    doy = d.date.dt.dayofyear.values
+    d["doy_sin"], d["doy_cos"] = np.sin(2 * np.pi * doy / 365.25), np.cos(2 * np.pi * doy / 365.25)
+    d["day_length"] = _day_length(d.latitude.values, doy)
+    d["dtr"] = d.tx - d.tn
+    d["td_m"] = _dew_point(d.tm.values, d.um.values)
+    d["tn_td"] = d.tn - d.td_m
+
+    # lags, leads and rolling sums on a complete daily calendar (a gap gives missing values)
+    lagged = [c for c in LAGGED if c in d]
+    parts = []
+    for sid, g in d.groupby("station_id", sort=False):
+        cal = pd.date_range(g.date.min(), g.date.max(), freq="D")
+        x = g.set_index("date")[lagged].reindex(cal)
+        add = {}
+        for c in lagged:
+            add[f"{c}_lag1"], add[f"{c}_lead1"] = x[c].shift(1), x[c].shift(-1)
+        add["rr_sum3"] = x.rr.rolling(3, min_periods=2).sum().shift(1)
+        add["rr_sum7"] = x.rr.rolling(7, min_periods=4).sum().shift(1)
+        add["rr_sum30"] = x.rr.rolling(30, min_periods=15).sum().shift(1)
+        add["um_mean7"] = x.um.rolling(7, min_periods=4).mean().shift(1)
+        add["rg_mean7"] = x.rg.rolling(7, min_periods=4).mean().shift(1)
+        parts.append(pd.DataFrame(add, index=cal).loc[g.date.values].assign(station_id=sid).reset_index(names="date"))
+    d = d.merge(pd.concat(parts, ignore_index=True), on=["station_id", "date"], how="left")
+    return d
+
+
+NOT_FEATURES = ("station_id", "date", "date_j", "dh", "name")
+
+
+def daily_feature_names(table):
+    return [c for c in table.columns if c not in NOT_FEATURES]

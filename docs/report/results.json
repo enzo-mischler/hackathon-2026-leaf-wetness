@@ -1,0 +1,21 @@
+{
+ "provisional": true,
+ "ablation": [
+  [
+   "Kit baseline variables",
+   3.38
+  ],
+  [
+   "+ hourly aggregates",
+   3.06
+  ],
+  [
+   "+ hourly wetness model",
+   2.99
+  ],
+  [
+   "+ label cleaning",
+   2.98
+  ]
+ ]
+}

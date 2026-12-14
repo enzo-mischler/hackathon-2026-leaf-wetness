@@ -1,61 +1,159 @@
-"""Template of the class each team hands in. Replace the content, keep the interface.
+"""Leaf wetness duration model (hackathon 2026).
 
-Interface
----------
-    Model(**params)         every original contribution is a boolean constructor parameter,
-                            True by default, so that it can be disabled for the ablation study
-    fit(train_dir, external_dir=None)
-                            does all the preprocessing and trains the model; returns self
-    predict(test_dir, external_dir=None)
-                            returns a DataFrame with columns ['station_id', 'date', 'dh'],
-                            one row per station and day of test_dir/daily, dh in hours (0 to 24)
+Interface (see docs/code_kit_README.md)
+---------------------------------------
+    Model(**params)                        each contribution is a boolean constructor parameter
+    fit(train_dir, external_dir=None)      all the preprocessing and the training; returns self
+    predict(test_dir, external_dir=None)   DataFrame ['station_id', 'date', 'dh'], dh in hours (0 to 24)
 
-train_dir and test_dir have the distributed format (CSV files: stations.csv, daily/, hourly/).
-fit never sees the test data. Anything learned (normalisation, imputation, ...) is learned in fit.
-External data are read from external_dir, laid out exactly as declared in external_data.md
-(raw files as downloaded, not a preprocessed extract). The organisers download them again themselves.
-Each external source must be controlled by a boolean constructor parameter, so that it can be
-disabled for the ablation study, and the code must work when a source does not cover some days
-of the test years.
+Contributions (all True by default, each can be disabled for the ablation study)
+-------------------------------------------------------------------------------
+    hourly_features   daily aggregates of the hourly inputs (hours of high humidity, of low dew-point
+                      depression, of rain, night-time statistics, 24-hour humidity profile, ...)
+    hourly_stacking   a model of the hourly wetness fraction (target h of the hourly files), whose
+                      out-of-fold predictions are given to the daily model as extra variables
+    label_cleaning    training days on which the sensor is judged unreliable are discarded: periods
+                      where the station's measurements stay far from what a model trained on the
+                      other stations expects (dead sensor, sensor stuck wet)
 
-This example is a simple baseline with one "contribution" (calendar variables) to show the mechanism.
+The daily model is a gradient-boosted tree model trained on the absolute error, the competition
+metric. No external data are used. Nothing is learned from the test folder.
 """
-import glob
-import os
-
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingRegressor
+import lightgbm as lgb
 
-DAILY_INPUTS = ["tm", "tn", "tx", "um", "un", "ux", "u8", "u9", "rr", "rg", "v", "vx"]
+import features as F
+
+NIGHT_HOURS = (1, 2, 3, 4, 5, 6, 7, 22, 23, 24)
+
+DAILY_PARAMS = dict(objective="l1", learning_rate=0.05, n_estimators=600, num_leaves=63,
+                    min_child_samples=100, colsample_bytree=0.5, subsample=0.8, subsample_freq=1,
+                    reg_lambda=1.0, verbose=-1)
+HOURLY_PARAMS = dict(objective="cross_entropy", learning_rate=0.1, n_estimators=300, num_leaves=127,
+                     min_child_samples=200, colsample_bytree=0.7, subsample=0.5, subsample_freq=1,
+                     verbose=-1)
+# variables of the daily table built from the hourly files (removed when hourly_features is False)
+HOURLY_DERIVED_PREFIXES = ("hu", "hdpd", "hrr", "hwet", "hsince", "hdry", "hvx", "hcalm", "hrg", "ht_i5")
 
 
-def read_daily(folder):
-    files = sorted(glob.glob(os.path.join(folder, "daily", "*.csv")))
-    d = pd.concat([pd.read_csv(f, dtype={"station_id": str}) for f in files], ignore_index=True)
-    st = pd.read_csv(os.path.join(folder, "stations.csv"), dtype={"station_id": str})
-    return d.merge(st[["station_id", "altitude", "longitude", "latitude"]], on="station_id", how="left")
+def _station_folds(station_ids, k, seed):
+    """Fold number of each row, whole stations being kept together."""
+    s = np.array(sorted(set(station_ids)))
+    np.random.RandomState(seed).shuffle(s)
+    fold_of = {sid: i % k for i, sid in enumerate(s)}
+    return np.array([fold_of[x] for x in station_ids])
+
+
+def _hourly_outputs(keys, p):
+    """Daily variables built from the hourly wetness predictions p (one value per hourly row of keys)."""
+    o = keys[["station_id", "date", "hour"]].copy()
+    o["p"] = p
+    o["pn"] = np.where(o.hour.isin(NIGHT_HOURS), o.p, 0.0)
+    for th in (20, 50, 80):
+        o[f"n{th}"] = (o.p > th / 100).astype(np.float32)
+    g = o.groupby(["station_id", "date"], sort=False)
+    out = g.agg(p_sum=("p", "sum"), p_max=("p", "max"), p_night=("pn", "sum"),
+                p_n20=("n20", "sum"), p_n50=("n50", "sum"), p_n80=("n80", "sum"))
+    wide = o.pivot_table(index=["station_id", "date"], columns="hour", values="p")
+    wide.columns = [f"p_h{int(c):02d}" for c in wide.columns]
+    return out.join(wide).reset_index()
 
 
 class Model:
-    def __init__(self, calendar_features=True):
-        self.calendar_features = calendar_features  # contribution 1: day-of-year variables
+    def __init__(self, hourly_features=True, hourly_stacking=True, label_cleaning=True,
+                 n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1):
+        self.hourly_features = hourly_features      # contribution 1
+        self.hourly_stacking = hourly_stacking      # contribution 2
+        self.label_cleaning = label_cleaning        # contribution 3
+        self.n_folds = n_folds
+        self.cleaning_window = cleaning_window      # days
+        self.cleaning_threshold = cleaning_threshold  # hours
+        self.seed = seed
+        self.n_jobs = n_jobs
 
-    def _features(self, d):
-        X = d[DAILY_INPUTS + ["altitude", "longitude", "latitude"]].copy()
-        if self.calendar_features:
-            doy = pd.to_datetime(d.date_j).dt.dayofyear
-            X["doy_sin"], X["doy_cos"] = np.sin(2 * np.pi * doy / 365.25), np.cos(2 * np.pi * doy / 365.25)
-        return X
+    # ------------------------------------------------------------------ tables
+
+    def _tables(self, folder):
+        need_hourly = self.hourly_features or self.hourly_stacking
+        ht = F.hourly_table(F.read_hourly(folder)) if need_hourly else None
+        agg = F.daily_from_hourly(ht) if need_hourly else None
+        return F.daily_table(F.read_daily(folder), F.read_stations(folder), agg), ht
+
+    def _daily_features(self, table):
+        cols = F.daily_feature_names(table)
+        if not self.hourly_features:
+            cols = [c for c in cols if not c.startswith(HOURLY_DERIVED_PREFIXES)]
+        return cols
+
+    def _lgb(self, params):
+        return lgb.LGBMRegressor(**params, random_state=self.seed, n_jobs=self.n_jobs)
+
+    # ------------------------------------------------------------------ fit
 
     def fit(self, train_dir, external_dir=None):
-        d = read_daily(train_dir)
-        d = d[d.dh.notna()]
-        self.model_ = HistGradientBoostingRegressor(loss="absolute_error", random_state=0)
-        self.model_.fit(self._features(d), d.dh)
+        return self.fit_tables(*self._tables(train_dir))
+
+    def fit_tables(self, d, ht):
+        """Training from the tables built by features.py (used directly by scripts/cv.py)."""
+        d = d[d.dh.notna()].reset_index(drop=True)
+        k = min(self.n_folds, d.station_id.nunique())   # never an empty fold, even on a tiny dataset
+        folds = _station_folds(d.station_id.values, k, self.seed)
+
+        if self.hourly_stacking:
+            # out-of-fold hourly predictions: the daily model must see, for its training stations,
+            # hourly predictions of the same quality as the ones it will get for unseen stations
+            self.hourly_cols_ = F.hourly_feature_names(ht)
+            hfold = pd.Series(folds, index=d.station_id.values).groupby(level=0).first()
+            hfold = ht.station_id.map(hfold).values          # NaN for stations without any label
+            y = ht.h.values
+            ok = np.isfinite(y) & np.isfinite(hfold)
+            p = np.full(len(ht), np.nan, dtype=np.float32)
+            for i in range(k):
+                te = hfold == i
+                m = self._lgb(HOURLY_PARAMS).fit(ht.loc[ok & ~te, self.hourly_cols_], y[ok & ~te])
+                p[te] = m.predict(ht.loc[te, self.hourly_cols_])
+            self.hourly_model_ = self._lgb(HOURLY_PARAMS).fit(ht.loc[ok, self.hourly_cols_], y[ok])
+            d = d.merge(_hourly_outputs(ht, p), on=["station_id", "date"], how="left")
+
+        self.daily_cols_ = self._daily_features(d)
+        X, y = d[self.daily_cols_], d.dh.values
+        keep = np.ones(len(d), dtype=bool)
+
+        if self.label_cleaning:
+            # first pass: what do the other stations predict for each station?
+            oof = np.zeros(len(d))
+            for i in range(k):
+                te = folds == i
+                oof[te] = self._lgb(DAILY_PARAMS).fit(X[~te], y[~te]).predict(X[te])
+            res = pd.DataFrame({"station_id": d.station_id.values, "date": d.date.values,
+                                "res": y - np.clip(oof, 0, 24)})
+            drift = np.zeros(len(d))
+            for _, g in res.groupby("station_id", sort=False):
+                s = g.set_index("date").res
+                cal = pd.date_range(s.index.min(), s.index.max(), freq="D")
+                r = s.reindex(cal).rolling(self.cleaning_window, center=True, min_periods=10).mean()
+                drift[g.index.values] = r.loc[s.index].values
+            keep = ~(np.abs(drift) > self.cleaning_threshold)
+            self.n_discarded_ = int((~keep).sum())
+
+        self.n_train_ = int(keep.sum())
+        self.daily_model_ = self._lgb(DAILY_PARAMS).fit(X[keep], y[keep])
         return self
 
+    # ------------------------------------------------------------------ predict
+
     def predict(self, test_dir, external_dir=None):
-        d = read_daily(test_dir)
-        dh = np.clip(self.model_.predict(self._features(d)), 0, 24)
-        return pd.DataFrame({"station_id": d.station_id, "date": d.date_j, "dh": dh})
+        return self.predict_tables(*self._tables(test_dir))
+
+    def predict_tables(self, d, ht):
+        d = d.reset_index(drop=True)
+        if self.hourly_stacking:
+            p = self.hourly_model_.predict(ht[self.hourly_cols_])
+            d = d.merge(_hourly_outputs(ht, p), on=["station_id", "date"], how="left")
+        for c in self.daily_cols_:
+            if c not in d:
+                d[c] = np.nan
+        dh = np.clip(self.daily_model_.predict(d[self.daily_cols_]), 0, 24)
+        return pd.DataFrame({"station_id": d.station_id.values,
+                             "date": d.date.dt.strftime("%Y-%m-%d").values, "dh": dh})

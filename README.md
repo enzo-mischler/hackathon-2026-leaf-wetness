@@ -16,9 +16,17 @@ data/                  données Kaggle (non versionné)
   sample_submission.csv
   code_kit/            kit d'origine + petit jeu d'essai (sample/)
 docs/                  sujet, README du kit (code_kit_README.md)
+  report/              rapport LaTeX (report.tex, report.pdf), figures, chiffres générés
 notebooks/             exploration
-src/                   dossier à rendre : model.py (classe Model), requirements.txt
+src/                   dossier à rendre
+  model.py             classe Model : modèle horaire empilé dans un modèle journalier (LightGBM)
+  features.py          lecture des données et construction des variables
+  requirements.txt     versions exactes
 run.py                 script du kit, utilisé par les organisateurs pour relancer le code
+scripts/
+  cv.py                validation croisée par station (stations entières mises de côté)
+  report_numbers.py    extrait les chiffres du rapport depuis les logs de validation
+  make_figures.py      figures du rapport (demande matplotlib, hors requirements)
 submissions/           fichiers de soumission Kaggle (non versionné)
 ```
 
@@ -41,6 +49,22 @@ uv venv --python 3.12 .venv && uv pip install -p .venv/bin/python -r src/require
 
 Le fichier produit par `run.py` a les colonnes `station_id,date,dh` ; Kaggle attend
 `id,dh` avec `id = <station_id>_<date>` (voir `data/sample_submission.csv`).
+
+## Modèle
+
+Trois contributions, chacune désactivable par un paramètre booléen de `Model` :
+
+- `hourly_features` : variables journalières calculées à partir des données horaires ;
+- `hourly_stacking` : modèle de l'humectation heure par heure, empilé dans le modèle journalier ;
+- `label_cleaning` : périodes de capteur défaillant écartées de l'entraînement.
+
+```bash
+.venv/bin/python scripts/cv.py                                   # validation croisée, modèle complet
+.venv/bin/python scripts/cv.py --params '{"label_cleaning": false}'   # ablation
+cd docs/report && tectonic report.tex                            # compile le rapport
+```
+
+Résultats et détails : `docs/report/report.pdf`.
 
 ## L'essentiel du sujet
 

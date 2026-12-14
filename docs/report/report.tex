@@ -1,0 +1,244 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue!60!black]{hyperref}
+\usepackage{titlesec}
+\titlespacing*{\section}{0pt}{9pt}{4pt}
+\titlespacing*{\subsection}{0pt}{6pt}{3pt}
+\titleformat*{\section}{\large\bfseries}
+\titleformat*{\subsection}{\normalsize\bfseries}
+\setlist{nosep,leftmargin=1.4em}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\textfloatsep}{8pt}
+\setlength{\floatsep}{6pt}
+\setlength{\intextsep}{6pt}
+
+\input{numbers.tex}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\begin{document}
+
+\begin{center}
+{\Large\bfseries Predicting daily leaf wetness duration at unseen weather stations}\\[3pt]
+{\large An hourly wetness model stacked into a daily model}\\[5pt]
+Hackathon 2026, IMT Mines Al\`es / INRAE \quad--\quad Team: \emph{[team name]} \quad--\quad \emph{[members]}
+\end{center}
+
+\ifx\draftnote\empty\else
+\noindent\fcolorbox{orange!70!black}{orange!8}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\small
+\textbf{Draft.} \draftnote}}
+\fi
+
+\section{Problem and data}
+
+The task is to predict the daily leaf wetness duration (\code{dh}, hours per day) at 14 test stations
+that the model never sees during training, for the years 2024 and 2026, from standard meteorological
+inputs. The metric is the mean absolute error (MAE).
+
+We use only the distributed data: 39 training stations (35 in mainland France, 4 overseas), years
+2015--2023 and 2025, at daily and hourly time steps. This gives 139\,813 station-days, of which
+137\,356 have a measured wetness duration. Three observations shaped our approach.
+
+\textbf{The daily target is the sum of an hourly one.} The hourly files contain the wet fraction of
+each hour (\code{h}, between 0 and 1). On days with 24 measured hours, its daily sum equals \code{dh}
+within 0.06~h for 97\% of the days (correlation 0.999). The hourly files therefore offer 24 times
+more labelled examples than the daily ones, with the inputs aligned hour by hour.
+
+\textbf{The target is far from Gaussian.} A third of the station-days are below one hour of wetness
+and a few percent are wet all day (Figure~\ref{fig:data}, left). Since the metric is the MAE, the
+best prediction is a conditional median, not a mean: we train the final model on the absolute error.
+
+\textbf{The sensors are unreliable for long periods.} Several stations report zero wetness for months
+in spite of rain and saturated air, then recover, sometimes at a different level
+(Figure~\ref{fig:data}, right). Such periods are measurement failures, not weather.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.47\linewidth]{figures/target.pdf}\hfill
+\includegraphics[width=0.47\linewidth]{figures/sensor.pdf}
+\caption{Left: distribution of the measured daily wetness duration over the training set.
+Right: monthly mean wetness measured at the Naizin station (Morbihan), compared with the prediction of a
+model trained on the other stations only.}
+\label{fig:data}
+\end{figure}
+
+\section{Preprocessing}
+
+All the preprocessing is done inside \code{fit} and \code{predict}, from the raw distributed files
+(\code{src/features.py}). It only uses input variables, so the same code runs on the training and on
+the test folders, and nothing is computed from test data during training.
+
+\textbf{Hourly inputs.} The hourly data are not filtered by INRAE: values outside plausible physical
+ranges (for instance air temperature outside $[-35, 50]$\,\textdegree C, hourly rain above 100~mm)
+are set to missing. Each station is placed on a complete hourly timeline, so that lags across a gap
+(such as the withheld year 2024) are missing instead of wrong. For each hour we compute 55 variables:
+the raw inputs; the dew point and the dew-point depression (Magnus formula); the difference between
+air and near-ground temperature; values of humidity, rain, radiation and dew-point depression in the
+previous and following hours; rain accumulated over the last 3 to 24 hours; time since the last
+rain and until the next one; the length of the current run of humid hours and of dry hours; the hour
+and the day of the year.
+
+\textbf{Daily table.} Each station-day is described by 149 variables: the 40 distributed daily
+inputs; altitude, longitude and latitude; day of the year and day length; aggregates of the hourly
+inputs (number of hours above six humidity thresholds, below five dew-point-depression thresholds,
+with rain, longest humid run, night-time means of humidity and wind, morning radiation, the 24-hour
+humidity profile, 3-hourly rain and dew-point depression); the previous and next day's values of the
+main variables; and rain and humidity accumulated over the previous 3, 7 and 30 days.
+
+\textbf{Missing values} are left as such: gradient-boosted trees handle them natively, so no
+imputation is learned. Days without a measured wetness duration are not used for training.
+
+\section{Model}
+
+The model has two levels (\code{src/model.py}), both gradient-boosted trees (LightGBM).
+
+\textbf{Hourly level.} A first model predicts the wet fraction of each hour from the 55 hourly
+variables, with a cross-entropy loss (3.3~million hours). It learns the physics at the scale where
+it happens: dew forming on calm humid nights, leaves drying after sunrise, wetness persisting after
+rain.
+
+\textbf{Daily level.} The predictions of the hourly model are summarised per day (their sum, their
+maximum, the night-time sum, the number of hours above three probability levels, and the 24 hourly
+values) and added to the daily table. A second model predicts \code{dh} from this table with the
+absolute-error loss. This second level is needed because the sum of hourly expectations estimates a
+mean, whereas the metric rewards a median; it also corrects the hourly model with daily information.
+
+\textbf{Stacking without leakage.} The daily model is applied to stations the hourly model has never
+seen. To train it in the same conditions, the hourly predictions of the training stations are
+produced out-of-fold: the stations are split into five groups, and each group receives the
+predictions of an hourly model trained on the four others. A last hourly model, trained on all the
+stations, is used at prediction time.
+
+\textbf{Label cleaning.} Before the final daily fit, a first daily model is cross-validated in the
+same station folds. For each station we compute the 31-day centred mean of its residuals, i.e.\ how
+far the sensor stays from what the other stations' model expects. Days where this drift exceeds
+3~hours in absolute value are discarded from the training set (about \discardedPct\% of the days).
+The test labels are never cleaned.
+
+\textbf{Settings.} Daily model: 600 trees, learning rate 0.05, 63 leaves, 50\% of the variables per
+tree. Hourly model: 300 trees, learning rate 0.1, 127 leaves. These settings were chosen once and
+not tuned further. Predictions are clipped to $[0, 24]$. A complete training takes
+\fitMinutes~minutes on a laptop CPU, far below the 6-hour budget; no GPU is needed.
+
+\section{Results}
+
+\textbf{Protocol.} The competition evaluates stations never seen in training, so we cross-validate
+by station: the 39 training stations are split into five groups and each group is predicted by a
+model trained on the four others (\code{scripts/cv.py}). Everything the model learns, including the
+hourly model and the label cleaning, is learned without the held-out stations. Scores are computed
+on the raw labels, and we report the mean of the per-station MAE over the 35 mainland stations,
+since all the test stations are in mainland France and each climate type has the same weight.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lc}
+\toprule
+Model & MAE (h) \\
+\midrule
+Constant prediction (median of the training set) & \maeMedian \\
+Baseline of the code kit (12 daily variables, position, calendar) & \maeKit \\
+\textbf{Our model} & \textbf{\maeFull} \\
+\bottomrule
+\end{tabular}
+\caption{Cross-validated MAE on unseen mainland stations (mean of the per-station MAE).}
+\label{tab:results}
+\end{table}
+
+Our model reaches \maeFull~h, against \maeKit~h for the baseline of the kit
+(Table~\ref{tab:results}). The error varies strongly from one station to another, from \maeMin~h to
+\maeMax~h (Figure~\ref{fig:results}, right).
+
+\textbf{Where the remaining error comes from.} A large part of it is not weather. The days where the
+sensor reads exactly zero while the model expects at least six hours of wetness are
+\zeroDaysPct\% of the station-days but \zeroErrPct\% of the total absolute error. These are mostly
+the failure periods of Figure~\ref{fig:data}: they cannot be predicted from meteorology, and similar
+periods are probably present in the test labels. We therefore expect the score on Kaggle to depend
+substantially on the state of the sensors of the 14 test stations.
+
+\begin{figure}[h]
+\centering
+\raisebox{6mm}{\includegraphics[width=0.47\linewidth]{figures/ablation.pdf}}\hfill
+\includegraphics[width=0.47\linewidth]{figures/stations.pdf}
+\caption{Left: cross-validated MAE of the kit baseline, of the ablated configurations and of the complete model. Right: MAE of the complete model
+at each mainland station, when that station is held out.}
+\label{fig:results}
+\end{figure}
+
+\textbf{Kaggle.} No submission has been made yet: \emph{[public score to be added]}.
+
+\section{Original contributions}
+
+\begin{enumerate}
+\item \textbf{Hourly wetness model stacked into the daily model} (\code{hourly\_stacking}). The
+daily target is the sum of hourly wet fractions that are available in the hourly files. We train a
+model of the hourly wet fraction on 3.3~million hours, with features that describe the dynamics
+around each hour, and feed its out-of-fold predictions, per station group, to the daily model. The
+daily model, trained on the absolute error, turns these hourly expectations into a median.
+
+\item \textbf{Hourly-derived daily variables} (\code{hourly\_features}). Instead of the daily means
+and extremes alone, each day is described by aggregates of the hourly inputs that follow the physics
+of wetness: hours above humidity thresholds and below dew-point-depression thresholds, rain hours
+and their timing, night-time humidity and wind, longest humid run, morning radiation, and the
+24-hour humidity profile.
+
+\item \textbf{Label cleaning by cross-station residual drift} (\code{label\_cleaning}). Sensor
+failures last for months and bias the training. For each station, a model trained on the other
+stations gives an expected wetness; periods where the measured values stay more than 3~hours away
+from it on a 31-day average are removed from the training set.
+\end{enumerate}
+
+\subsection*{Ablation study}
+
+Each contribution is a boolean parameter of \code{Model}; Table~\ref{tab:ablation} gives the
+cross-validated score when one of them is disabled.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcc}
+\toprule
+Configuration & MAE (h) & Difference \\
+\midrule
+Complete model & \maeFull & \\
+without \code{hourly\_stacking} & \maeNoStacking & \diffNoStacking \\
+without \code{hourly\_features} & \maeNoFeatures & \diffNoFeatures \\
+without \code{label\_cleaning} & \maeNoCleaning & \diffNoCleaning \\
+without any of the three & \maeNone & \diffNone \\
+\bottomrule
+\end{tabular}
+\caption{Ablation study, cross-validated MAE on unseen mainland stations. The Kaggle scores of the
+same configurations will be added on Thursday.}
+\label{tab:ablation}
+\end{table}
+
+\section{Limits and next steps}
+
+\begin{itemize}
+\item \textbf{No external data yet.} Reanalyses (ERA5-Land dew point, soil moisture, cloud cover)
+could inform dew formation, which the station inputs describe only indirectly.
+\item \textbf{Validation by station only.} The test years are also unseen years; a validation that
+holds out both stations and years would be closer to the competition.
+\item \textbf{The cleaning is conservative in effect.} It removes many days for a small gain, and it
+cannot help with failures in the test labels.
+\item \textbf{A single model.} No ensembling over seeds or model families has been tried.
+\end{itemize}
+
+\section{External data}
+
+None. The model uses only the data distributed on Kaggle.
+
+\section{Declaration of the use of generative AI}
+
+Claude Code (Anthropic, model Claude Fable 5.2) was used throughout this work: to explore the data,
+to write the feature engineering, the model, the cross-validation and figure scripts, to run the
+experiments reported here, and to write a first draft of this report. \emph{[To be completed by the
+team: what was reviewed, changed or written by the team members.]}
+
+\end{document}
