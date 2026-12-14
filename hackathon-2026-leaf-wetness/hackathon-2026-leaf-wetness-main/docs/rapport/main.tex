@@ -1,0 +1,202 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,multirow}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\setlist{nosep,leftmargin=*}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+
+% ---- valeurs à compléter avec les vrais résultats (en rouge tant qu'elles ne sont pas remplies)
+\newcommand{\tbd}[1][XX]{\textcolor{red}{\textbf{#1}}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\title{\vspace{-1.2cm}\textbf{Durée d'humectation foliaire aux stations INRAE AgroClim}\\[2pt]
+\large Hybride physique / gradient boosting, désagrégation horaire et calibration des hygromètres}
+\author{Équipe \tbd[NOM] --- \tbd[Prénom Nom], \tbd[Prénom Nom], \tbd[Prénom Nom] \\ \small Hackathon 2026, 3A 2IA, IMT Mines Alès / INRAE}
+\date{\vspace{-0.6cm}17 décembre 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.4cm}
+
+% =====================================================================
+\section{Problème et protocole}
+
+\textbf{Tâche.} Prédire $\mathrm{dh}\in[0,24]$ (heures humides par jour) sur 14 stations de test (2 par type de climat) en 2024 et 2026, à partir des variables météo standard. Métrique : MAE journalière, classement sur le score privé (7 stations, une par climat).
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Données & 39 stations d'entraînement (dont 4 outre-mer), 2015--2023 et 2025. Pas journalier (filtré par INRAE) et horaire (non filtré). Cible journalière \code{dh}, cible horaire \code{h}$\in[0,1]$. \\
+Validation & \textbf{GroupKFold par station} ($K=4$) sur les seules données d'entraînement : chaque pli retire des stations entières, comme le test. MAE moyennée par station (proche de la pondération par climat du score Kaggle). \\
+Conformité & Aucune donnée des stations de test ni des années 2024/2026 n'est utilisée pour \code{fit} ou le réglage. Hyperparamètres fixés \emph{a priori} (pas d'early stopping sur le test). Les entrées des années de test ne servent qu'à \code{predict}. Aucune source externe. \\
+Code & Classe \code{Model(leaf\_water\_balance, hourly\_disaggregation, adaptive\_rh\_saturation)} : un booléen par contribution, \code{fit(train\_dir)}, \code{predict(test\_dir)}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\vspace{-0.3cm}
+
+% =====================================================================
+\section{Prétraitement}
+
+\textbf{Horaire} (non filtré) :
+\begin{itemize}
+\item Grille horaire régulière par station : $\text{ts} = \text{date\_j} + \text{heure}$ (l'heure $k\in[1,24]$ couvre $]k-1,k]$) ; les heures absentes deviennent \code{NaN}.
+\item Bornes physiques, hors-bornes $\to$ \code{NaN} : $T\in[-40,50]$\,°C, $\text{HR}\in[0,105]$\,\% (puis écrêtée à 100), $\text{rr}\in[0,150]$\,mm/h, $\text{rg}\in[0,450]$\,J/cm².
+\item Vent : $v = \text{vt}/3{,}6$ (km/h $\to$ m/s).
+\end{itemize}
+\textbf{Journalier} :
+\begin{itemize}
+\item Grille journalière régulière par station : les décalages ($J\!-\!1$, $J\!+\!1$) ne traversent jamais un trou (p.\,ex. 2024 $\to$ 2026).
+\item \textbf{Nettoyage de la cible} (jours retirés de l'entraînement) : capteur bloqué ($\mathrm{dh}\in\{0,24\}$ identique $\geq 7$ jours consécutifs) ; capteur mort ($\mathrm{dh}=0$ avec $\text{rr}\geq 10$\,mm). \tbd\ jours retirés sur \tbd.
+\end{itemize}
+
+% =====================================================================
+\section{Variables et modèle de base}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Groupe & Variables \\
+\midrule
+Brutes journalières & toutes les colonnes numériques (\code{tm, tn, tx, um, un, ux, u4, u8, u9, rr, rrx, rg, par, v, vx}, vents par direction, \code{i1n, i5*, s*}, heures des extrema, \code{etpp}) \\
+Humidité / rosée & $T_d$ (Magnus) depuis $(t_m,u_m)$ et $(t_n,u_x)$ ; $t_m-T_d$ ; $t_n-T_d$ ; $\boldsymbol{i1n - T_d}$ (minimum au ras du sol vs point de rosée : condition de rosée) ; $i5n-T_d$ ; $t_x-t_n$ \\
+Contexte temporel & \code{rr}, \code{u9}, \code{um}, $t_m-T_d$ à $J\!-\!1$ et $J\!+\!1$ (\code{rr} est cumulé 6\,h--6\,h, il déborde sur le jour suivant) ; pluie sur 3 jours centrés \\
+Agrégats horaires & heures valides, heures de pluie, heures à HR $\geq 95$\,\%, heures à $t-T_d\leq 1$\,K, $t-T_d$ moyen nocturne, $\min(i5-T_d)$ nocturne \\
+Station / saison & altitude, latitude, longitude ; $\sin/\cos$ du jour de l'année \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\vspace{-0.2cm}
+$T_d$ par la formule de Magnus (coefficients OMM) : $e_s(T)=6{,}112\,\exp\!\left(\frac{17{,}62\,T}{243{,}12+T}\right)$\,hPa, $\gamma=\ln\frac{\text{HR}}{100}+\frac{17{,}62\,T}{243{,}12+T}$, $T_d=\frac{243{,}12\,\gamma}{17{,}62-\gamma}$.
+
+\textbf{Modèle journalier.} LightGBM, objectif \textbf{L1} : il optimise directement la MAE et reste robuste aux erreurs de capteur résiduelles. Sortie bornée à $[0,24]$, valeurs manquantes gérées nativement. Hyperparamètres : 1500 arbres, taux 0,03, 63 feuilles, $\geq 50$ exemples par feuille, \emph{feature fraction} 0,7, \emph{bagging} 0,8, $\lambda_2=1$.
+
+% =====================================================================
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=0.35cm and 0.5cm,
+  b/.style={draw,rounded corners=2pt,align=center,font=\scriptsize,minimum height=0.85cm,text width=2.35cm},
+  c/.style={b,fill=orange!15},
+  a/.style={-{Stealth[length=2mm]},thick}]
+\node[b] (h) {Horaire brut\\grille + bornes};
+\node[c,right=of h] (c3) {\textbf{C3} saturation HR\\$u\to u_{\text{eff}}$};
+\node[c,right=of c3] (c1) {\textbf{C1} réservoir\\foliaire (7 param.)};
+\node[c,right=of c1] (c2) {\textbf{C2} LightGBM\\horaire sur $h$};
+\node[b,below=0.6cm of c1] (agg) {Agrégats journaliers\\$\sum$ phys., $\sum \hat h$, HR};
+\node[b,left=of agg] (d) {Journalier brut\\+ variables rosée};
+\node[b,right=of agg,fill=blue!8] (m) {LightGBM journalier\\L1 $\to \widehat{\mathrm{dh}}\in[0,24]$};
+\draw[a] (h)--(c3); \draw[a] (c3)--(c1); \draw[a] (c1)--(c2);
+\draw[a] (c1)--(agg); \draw[a] (c2.south)--(agg.north east); \draw[a] (d)--(agg); \draw[a] (agg)--(m);
+\end{tikzpicture}
+\caption{Pipeline. En orange, les contributions originales, chacune désactivable par un booléen.}
+\end{figure}
+\vspace{-0.3cm}
+
+% =====================================================================
+\section{Original contributions}
+
+\textbf{C1 --- Simulateur physique de réservoir d'eau foliaire} (\code{leaf\_water\_balance}).
+Au pas horaire, la feuille est un réservoir $W$ (mm) que remplissent la pluie et la rosée et que vide l'évaporation. La température de feuille est approchée par la température non abritée à 50\,cm, qui capte le refroidissement radiatif nocturne responsable de la rosée :
+\begin{gather*}
+T_\ell = t + a\,(i5 - t),\qquad
+E = (g_0 + g_1 v)\,\big(e_s(T_\ell) - e_a\big) + \beta\,\text{rg}\quad(E<0 : \text{rosée}),\\
+W_k = \mathrm{clip}\big(W_{k-1} + \varphi\,\text{rr}_k - E_k,\ 0,\ W_{\max}\big),\qquad
+\hat h^{\text{phys}}_k = \min(1,\ W_k / w_{\text{thr}}).
+\end{gather*}
+Les 7 paramètres $(g_0,g_1,\beta,W_{\max},\varphi,a,w_{\text{thr}})$ sont calibrés par Nelder--Mead (log-paramètres, MAE horaire sur $h$, 12 stations d'entraînement). Un trou de mesure remet $W$ à 0. Variables produites : $\sum_k \hat h^{\text{phys}}_k$, $\max_k W_k$, humectation simulée hors pluie (rosée). Le modèle appris corrige un modèle physique interprétable.
+
+\textbf{C2 --- Désagrégation horaire de la cible} (\code{hourly\_disaggregation}).
+La cible horaire $h$, disponible à l'entraînement, est apprise directement : LightGBM horaire, objectif entropie croisée sur $h\in[0,1]$ (400 arbres, 127 feuilles, bagging 0,5), avec un contexte temporel (pluie sur 3\,h et 12\,h, heures depuis la dernière pluie, HR à $k\!-\!1$, $k\!-\!3$, $k\!+\!1$, $\min_6(t-T_d)$, heure du jour). $\sum_k \hat h_k$ sur la journée (et sur la nuit) est empilé dans le modèle journalier. Pour l'entraînement de ce dernier, $\hat h$ est \emph{hors-pli} (GroupKFold par station, $K=5$), ce qui évite toute fuite. On obtient environ 24 fois plus d'exemples, et le modèle sépare l'humectation par la pluie de celle par la rosée.
+
+\textbf{C3 --- Calibration adaptative de la saturation des hygromètres} (\code{adaptive\_rh\_saturation}).
+Les hygromètres saturent souvent entre 92 et 98\,\% au lieu de 100\,\% : un seuil fixe (HR $\geq 90$\,\%) n'a donc pas le même sens selon la station, alors que les stations de test sont inconnues. Pour chaque station, à partir de ses seules entrées : $u_{\text{sat}}(J) = \mathrm{clip}\big(Q_{0,9}\{\max_{\text{jour}} \text{HR}\}_{[J-30,J+30]},\ 88,\ 100\big)$, puis $u_{\text{eff}} = \min(100,\ 100\,u/u_{\text{sat}})$, utilisée pour $T_d$, C1 et C2. Variables ajoutées : $u_{\text{sat}}$ et $u_{\text{sat}}-u$. La cible n'est jamais utilisée.
+
+\textbf{Étude d'ablation.} Chaque contribution est désactivée seule (les autres restent actives). La CV est faite sur les stations d'entraînement (§1), et Kaggle donne le score public sur 7 stations de test. $\Delta>0$ : la contribution réduit l'erreur.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Configuration & MAE CV (h) & $\Delta$ CV & MAE Kaggle public (h) & $\Delta$ public \\
+\midrule
+Modèle complet (C1+C2+C3) & \tbd & --- & \tbd & --- \\
+sans C1 (réservoir foliaire) & \tbd & \tbd & \tbd & \tbd \\
+sans C2 (désagrégation horaire) & \tbd & \tbd & \tbd & \tbd \\
+sans C3 (saturation HR) & \tbd & \tbd & \tbd & \tbd \\
+Base seule (aucune contribution) & \tbd & \tbd & \tbd & \tbd \\
+\bottomrule
+\end{tabular}
+\caption{Ablation. CV : GroupKFold par station, $K=4$, MAE moyennée par station. Commande : \code{python src/evaluate.py data/train -{}-ablation}.}
+\end{table}
+\vspace{-0.3cm}
+
+% =====================================================================
+\section{Résultats}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Modèle & MAE CV (h) & MAE Kaggle public (h) \\
+\midrule
+Constante (médiane de dh) & \tbd & \tbd \\
+Règle HR : $\widehat{\mathrm{dh}} = u9$ (heures à HR $\geq 90$\,\%) & \tbd & --- \\
+C1 seul (physique calibrée, $\sum \hat h^{\text{phys}}$) & \tbd & --- \\
+Base LightGBM journalier & \tbd & \tbd \\
+\textbf{Modèle complet} & \tbd & \tbd \\
+\bottomrule
+\end{tabular}
+\caption{Comparaison aux références simples.}
+\end{table}
+\vspace{-0.2cm}
+
+\begin{itemize}
+\item \textbf{Calibration C1} : MAE horaire de la physique \tbd\ (paramètres par défaut) $\to$ \tbd\ (calibrés) ; $a=\tbd$ (proche de 1 : feuille $\approx$ température à 50\,cm).
+\item \textbf{Erreur par station} (CV) : meilleure \tbd\ h (\tbd), pire \tbd\ h (\tbd). Les stations d'outre-mer et de montagne sont les plus difficiles (\tbd).
+\item \textbf{Variables les plus importantes} (gain, modèle complet) : \tbd, \tbd, \tbd.
+\item \textbf{Biais} : sous-estimation des jours très humides (dh $>20$) \tbd\ ; surestimation des journées sèches et ventées \tbd.
+\end{itemize}
+
+% =====================================================================
+\section{Reproductibilité et budget}
+
+\begin{itemize}
+\item \code{pip install lightgbm numba scikit-learn pandas scipy} ; \code{python src/make\_submission.py -{}-data data -{}-out sub.csv} ; drapeaux \code{-{}-no-leaf\_water\_balance}, etc. pour l'ablation.
+\item Graines fixées (\code{seed}=42) : deux entraînements donnent des prédictions identiques (test automatisé).
+\item \textbf{Budget} : à taille réelle (39 stations $\times$ 10 ans, 3,4\,M heures, données synthétiques au format Kaggle), l'entraînement complet prend $\approx 13$\,min sur 2 c\oe urs CPU sans GPU, avec $\approx 4$\,Go de RAM au pic : calibration C1 $\approx 3$\,min, 6 modèles horaires $\approx 8$\,min, modèle journalier $<1$\,min. Sur le conteneur : \tbd\ min. Simulateur C1 compilé avec \code{numba}, modèle horaire sous-échantillonné à 1,5\,M heures par ajustement.
+\item \textbf{Tests} (\code{pytest tests/}, 18 tests, tous réussis) : cohérence physique du simulateur (journée chaude et sèche $\Rightarrow$ feuille sèche, pluie $\Rightarrow$ humide, refroidissement radiatif $\Rightarrow$ rosée, trou $\Rightarrow$ remise à zéro), \textbf{absence de fuite} (remplir \code{dh}/\code{h} des fichiers de test ne change pas les prédictions), indépendance entre stations de test, les 8 combinaisons de drapeaux, format et bornes de sortie, nettoyage de la cible.
+\end{itemize}
+
+\textbf{Limites.} Un seul jeu de paramètres physiques pour toutes les stations ; climats d'outre-mer peu représentés ; pas de source externe (rayonnement nocturne ou nébulosité par réanalyse, piste naturelle pour améliorer C1).
+
+% =====================================================================
+\section*{Declaration of the use of generative AI}
+\tbd[À adapter.] Claude (Anthropic) a été utilisé pour proposer une première version du code (pipeline, simulateur C1, tests) et de la structure de ce rapport. L'équipe a vérifié, exécuté et modifié le code, produit tous les résultats chiffrés et rédigé l'analyse finale.
+
+\vspace{-0.2cm}
+{\small
+\renewcommand{\refname}{\normalsize Références}
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}
+\bibitem{fp} Furusho-Percot C. \emph{et al.} (2025). French agroclimatic research network dataset. \emph{Data in Brief} 61, 111809. Données : doi:10.57745/BQ0BWB (Etalab 2.0).
+\bibitem{joly} Joly D. \emph{et al.} (2010). Les types de climats en France, une construction spatiale. \emph{Cybergeo}, 501.
+\bibitem{lgbm} Ke G. \emph{et al.} (2017). LightGBM: a highly efficient gradient boosting decision tree. \emph{NeurIPS}.
+\bibitem{mu} Monteith J.\,L., Unsworth M.\,H. (2013). \emph{Principles of Environmental Physics}, 4\textsuperscript{e} éd. Academic Press.
+\bibitem{wmo} WMO (2018). \emph{Guide to Instruments and Methods of Observation} (WMO-No.\,8), annexe 4.B (formules d'humidité).
+\end{thebibliography}}
+
+\end{document}
