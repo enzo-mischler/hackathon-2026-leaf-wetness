@@ -5,24 +5,20 @@
    3.465
   ],
   [
-   "Without the three contributions",
+   "No contribution",
    3.23
   ],
   [
-   "Without hourly features",
-   2.944
-  ],
-  [
-   "Without hourly stacking",
+   "Daily model + cleaning",
    3.072
   ],
   [
-   "Without label cleaning",
-   2.957
+   "+ tree hourly model",
+   2.942
   ],
   [
-   "Complete model",
-   2.942
+   "+ neural hourly model (complete)",
+   2.884
   ]
  ],
  "missing": []

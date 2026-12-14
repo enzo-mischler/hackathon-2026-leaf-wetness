@@ -118,7 +118,7 @@ def fig_scatter(oof, out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--oof", default="submissions/cv_full.csv")
+    ap.add_argument("--oof", default="submissions/cv_v2.csv")
     ap.add_argument("--results", default="docs/report/results.json")
     ap.add_argument("--out", default="docs/report/figures")
     a = ap.parse_args()

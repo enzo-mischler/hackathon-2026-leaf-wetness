@@ -30,7 +30,7 @@
 
 \begin{center}
 {\Large\bfseries Predicting daily leaf wetness duration at unseen weather stations}\\[3pt]
-{\large An hourly wetness model stacked into a daily model}\\[5pt]
+{\large Tree and neural models of hourly wetness stacked into a daily model}\\[5pt]
 Hackathon 2026, IMT Mines Al\`es / INRAE \quad--\quad Team: \emph{[team name]} \quad--\quad \emph{[members]}
 \end{center}
 
@@ -101,8 +101,8 @@ imputation is learned. Days without a measured wetness duration are not used for
 
 \section{Model}
 
-The model has two levels (\code{src/model.py}, Figure~\ref{fig:pipeline}), both gradient-boosted
-trees (LightGBM~\cite{lgbm}).
+The model has two levels (\code{src/model.py}, Figure~\ref{fig:pipeline}): two models of the hourly
+wet fraction, then a daily model that uses their predictions.
 
 \begin{figure}[h]
 \centering
@@ -112,34 +112,40 @@ trees (LightGBM~\cite{lgbm}).
   c/.style={b,draw=blue!55!black,fill=blue!7},
   a/.style={-{Stealth[length=1.8mm]},semithick,black!70}]
 \node[b] (h) {Hourly files\\range filter, full timeline};
-\node[c,right=of h] (hm) {\textbf{Hourly model}\\wet fraction of each hour\\(out-of-fold by station)};
-\node[c,right=of hm] (agg) {\textbf{Hourly-derived}\\daily variables};
+\node[c,right=of h] (hm) {\textbf{Hourly models}\\trees + neural network\\(out-of-fold by station)};
+\node[b,right=of hm] (agg) {Daily summaries of the\\hourly predictions};
 \node[b,below=of h] (d) {Daily files\\40 inputs, lags, calendar};
 \node[c,below=of hm] (cl) {\textbf{Label cleaning}\\cross-station residual drift};
 \node[b,below=of agg] (m) {Daily model, absolute error\\$\widehat{\mathrm{dh}}\in[0,24]$};
 \draw[a] (h)--(hm); \draw[a] (hm)--(agg); \draw[a] (agg)--(m); \draw[a] (d)--(cl); \draw[a] (cl)--(m);
 \draw[a] (h.north) -- ++(0,0.28) -| (agg.north);
 \end{tikzpicture}
-\caption{Pipeline. In blue, the three original contributions, each of which can be disabled.}
+\caption{Pipeline. In blue, the original contributions, each of which can be disabled.}
 \label{fig:pipeline}
 \end{figure}
 
-\textbf{Hourly level.} A first model predicts the wet fraction of each hour from the 55 hourly
-variables, with a cross-entropy loss (3.3~million hours). It learns the physics at the scale where
-it happens: dew forming on calm humid nights, leaves drying after sunrise, wetness persisting after
-rain.
+\textbf{Hourly level, trees.} A LightGBM model~\cite{lgbm} predicts the wet fraction of each hour
+from the 55 hourly variables, with a cross-entropy loss (3.3~million hours). It learns the physics
+at the scale where it happens: dew forming on calm humid nights, leaves drying after sunrise,
+wetness persisting after rain.
 
-\textbf{Daily level.} The predictions of the hourly model are summarised per day (their sum, their
+\textbf{Hourly level, neural network.} A second model reads, for each station-day, the raw hourly
+inputs of the previous day, the day and the next day (72~hours, 11 variables plus the hour and the
+season) and predicts the 24 hourly wet fractions of the day at once. It is made of five 1D
+convolutions (dilations 1 to 8, 96 channels) followed by a bidirectional GRU, trained for 8 epochs
+with a cross-entropy loss. Unlike the trees, it builds its own temporal features and predicts the
+24 hours jointly.
+
+\textbf{Daily level.} The predictions of each hourly model are summarised per day (their sum, their
 maximum, the night-time sum, the number of hours above three probability levels, and the 24 hourly
-values) and added to the daily table. A second model predicts \code{dh} from this table with the
+values) and added to the daily table. A LightGBM model predicts \code{dh} from this table with the
 absolute-error loss. This second level is needed because the sum of hourly expectations estimates a
-mean, whereas the metric rewards a median; it also corrects the hourly model with daily information.
+mean, whereas the metric rewards a median; it also corrects the hourly models with daily information.
 
-\textbf{Stacking without leakage.} The daily model is applied to stations the hourly model has never
-seen. To train it in the same conditions, the hourly predictions of the training stations are
+\textbf{Stacking without leakage.} The daily model is applied to stations the hourly models have never seen. To train it in the same conditions, the hourly predictions of the training stations are
 produced out-of-fold: the stations are split into five groups, and each group receives the
-predictions of an hourly model trained on the four others. A last hourly model, trained on all the
-stations, is used at prediction time.
+predictions of hourly models trained on the four others. Last hourly models, trained on all the
+stations, are used at prediction time.
 
 \textbf{Label cleaning.} Before the final daily fit, a first daily model is cross-validated in the
 same station folds. For each station we compute the 31-day centred mean of its residuals, i.e.\ how
@@ -148,9 +154,10 @@ far the sensor stays from what the other stations' model expects. Days where thi
 The test labels are never cleaned.
 
 \textbf{Settings.} Daily model: 600 trees, learning rate 0.05, 63 leaves, 50\% of the variables per
-tree. Hourly model: 300 trees, learning rate 0.1, 127 leaves. These settings were chosen once and
-not tuned further. Predictions are clipped to $[0, 24]$. A complete training takes
-\fitMinutes~minutes on a laptop CPU, far below the 6-hour budget; no GPU is needed.
+tree. Hourly model: 300 trees, learning rate 0.1, 127 leaves. Neural network: AdamW, one-cycle learning rate up to $3\times10^{-3}$, batches of 512. These
+settings were chosen once and not tuned further. Predictions are clipped to $[0, 24]$. A complete
+training takes \fitMinutes~minutes on a laptop (six trainings of each hourly model), far below the
+6-hour budget.
 
 \section{Results}
 
@@ -177,7 +184,7 @@ Baseline of the code kit (12 daily variables, position, calendar) & \maeKit \\
 \label{tab:results}
 \end{table}
 
-Our model reaches \maeFull~h, against \maeKit~h for the baseline of the kit and \maeRule~h for
+Our model reaches \maeFull~h on unseen stations, against \maeKit~h for the baseline of the kit and \maeRule~h for
 the usual humidity-threshold rule (Table~\ref{tab:results}). The error varies strongly from one station to another, from \maeMin~h to
 \maeMax~h (Figure~\ref{fig:results}, right).
 
@@ -186,13 +193,15 @@ sensor reads exactly zero while the model expects at least six hours of wetness 
 \zeroDaysPct\% of the station-days but \zeroErrPct\% of the total absolute error. These are mostly
 the failure periods of Figure~\ref{fig:data}: they cannot be predicted from meteorology, and similar
 periods are probably present in the test labels. We therefore expect the score on Kaggle to depend
-substantially on the state of the sensors of the 14 test stations.
+substantially on the state of the sensors of the 14 test stations. The error also falls with time,
+from about \maeOldYears~h on 2015--2018 to about \maeRecentYears~h on 2019--2025, which suggests
+more reliable sensors in recent years, to which the test years belong.
 
 \begin{figure}[h]
 \centering
 \raisebox{6mm}{\includegraphics[width=0.47\linewidth]{figures/ablation.pdf}}\hfill
 \includegraphics[width=0.47\linewidth]{figures/stations.pdf}
-\caption{Left: cross-validated MAE of the kit baseline, of the ablated configurations and of the complete model. Right: MAE of the complete model
+\caption{Left: cross-validated MAE from the kit baseline to the complete model, as the components are added. Right: MAE of the complete model
 at each mainland station, when that station is held out.}
 \label{fig:results}
 \end{figure}
@@ -208,11 +217,10 @@ model of the hourly wet fraction on 3.3~million hours, with features that descri
 around each hour, and feed its out-of-fold predictions, per station group, to the daily model. The
 daily model, trained on the absolute error, turns these hourly expectations into a median.
 
-\item \textbf{Hourly-derived daily variables} (\code{hourly\_features}). Instead of the daily means
-and extremes alone, each day is described by aggregates of the hourly inputs that follow the physics
-of wetness: hours above humidity thresholds and below dew-point-depression thresholds, rain hours
-and their timing, night-time humidity and wind, longest humid run, morning radiation, and the
-24-hour humidity profile.
+\item \textbf{Neural sequence model of the hourly wetness} (\code{neural\_hourly}). A convolutional
+and recurrent network reads 72~hours of raw inputs around each day and predicts its 24 hourly wet
+fractions jointly. It is more accurate than the tree model at the hourly scale in every validation
+fold, and its errors differ: stacking both hourly models is better than either alone.
 
 \item \textbf{Label cleaning by cross-station residual drift} (\code{label\_cleaning}). Sensor
 failures last for months and bias the training. For each station, a model trained on the other
@@ -222,12 +230,13 @@ from it on a 31-day average are removed from the training set.
 
 \subsection*{Ablation study}
 
-Each contribution is a boolean parameter of \code{Model}; Table~\ref{tab:ablation} gives the
-cross-validated score when one of them is disabled.
-Only the hourly stacking carries a clear gain (\diffNoStacking~h when removed). Once the hourly
-model is stacked, the hourly-derived daily variables become redundant (\diffNoFeatures~h), although
-they are worth about 0.16~h without it; the label cleaning brings \diffNoCleaning~h, within the noise of
-the validation.
+Each contribution is a boolean parameter of \code{Model}. Table~\ref{tab:ablation} gives the
+cross-validated score of the complete model and without the neural hourly model; the other
+ablations were run without the neural model and are compared with that configuration.
+The two hourly models carry the gains (\diffNoStacking~h and \diffNoNeural~h). The label cleaning
+brings \diffNoCleaning~h, within the noise of the validation. A fourth switch,
+\code{hourly\_features} (the hourly-derived daily variables of Section~2), is redundant once an
+hourly model is stacked (\diffNoFeatures~h), although it is worth about 0.16~h without one.
 
 \begin{table}[h]
 \centering\small
@@ -235,11 +244,14 @@ the validation.
 \toprule
 Configuration & MAE (h) & Difference \\
 \midrule
-Complete model & \maeFull & \\
-without \code{hourly\_stacking} & \maeNoStacking & \diffNoStacking \\
-without \code{hourly\_features} & \maeNoFeatures & \diffNoFeatures \\
-without \code{label\_cleaning} & \maeNoCleaning & \diffNoCleaning \\
-without any of the three & \maeNone & \diffNone \\
+Complete model & \textbf{\maeFull} & \\
+without \code{neural\_hourly} & \maeNoNeural & \diffNoNeural \\
+\midrule
+\multicolumn{3}{l}{\emph{Without the neural model (reference \maeNoNeural):}} \\
+\quad without \code{hourly\_stacking} & \maeNoStacking & \diffNoStacking \\
+\quad without \code{label\_cleaning} & \maeNoCleaning & \diffNoCleaning \\
+\quad without \code{hourly\_features} & \maeNoFeatures & \diffNoFeatures \\
+\quad without any contribution & \maeNone & \diffNone \\
 \bottomrule
 \end{tabular}
 \caption{Ablation study, cross-validated MAE on unseen mainland stations. The Kaggle scores of the
@@ -249,7 +261,7 @@ same configurations will be added on Thursday.}
 
 \section{Other models and data tested}
 
-Table~\ref{tab:tested} summarises what we tried beyond the model above. These screening runs use a
+Table~\ref{tab:tested} summarises the variants we screened, including the one we kept. These screening runs use a
 faster variant of the protocol (same station folds, daily model with 300 trees, hourly predictions
 produced once for all folds), so they are comparable with each other but not with
 Table~\ref{tab:ablation}; the reference of this protocol is 3.00~h.
@@ -261,8 +273,8 @@ Table~\ref{tab:ablation}; the reference of this protocol is 3.00~h.
 Variant & MAE (h) & Reading \\
 \midrule
 Reference: stacked tree hourly model & 3.00 & \\
-Neural hourly model (convolutions + GRU on 72~h) instead of the tree hourly model & 2.98 & better at the hourly level in all five folds \\
-\textbf{Tree and neural hourly models, both stacked} & \textbf{2.96} & \textbf{kept}: being validated with the full protocol \\
+Neural hourly model instead of the tree hourly model & 2.98 & better at the hourly level in all five folds \\
+Tree and neural hourly models, both stacked & 2.96 & \textbf{kept} (the complete model above) \\
 Leaf water balance simulator alone (7 parameters) & 3.46 & as good as the kit baseline without learning \\
 Simulator outputs added to our model & 3.00 & no gain: the hourly model already captures it \\
 Average of 3 seeds; of LightGBM, XGBoost, CatBoost & 2.99 & gain below 0.01~h \\
@@ -288,9 +300,8 @@ only; finer sources (observed cloud cover and visibility at neighbouring M\'et\'
 local relief) have not been tried.
 \item \textbf{Validation by station only.} The test years are also unseen years; a validation that
 holds out both stations and years would be closer to the competition.
-\item \textbf{Two of the three contributions are weak.} The label cleaning removes a quarter of the
-training days for almost no gain and cannot help with failures in the test labels; the hourly-derived
-variables are redundant with the stacked hourly model. Both are candidates for replacement.
+\item \textbf{The label cleaning is weak.} It removes a quarter of the training days for almost no
+gain, and it cannot help with failures in the test labels.
 \end{itemize}
 
 \section{Reproducibility, compliance and external data}
@@ -298,7 +309,9 @@ variables are redundant with the stacked hourly model. Both are candidates for r
 \begin{itemize}
 \item \textbf{Interface.} \code{src/model.py} defines \code{Model} with \code{fit} and \code{predict} as
 required by the code kit, and runs unchanged with the kit's \code{run.py}, with each contribution
-enabled or disabled. Package versions are pinned in \code{src/requirements.txt}; seeds are fixed.
+enabled or disabled. Package versions are pinned
+in \code{src/requirements.txt}; seeds are fixed. The neural network is trained in a separate process
+(\code{src/neural.py}) and uses a GPU when one is available.
 \item \textbf{Commands.} \code{python run.py -{}-team src -{}-train data/train -{}-test data/test} for the
 submission; \code{python scripts/cv.py -{}-params '\{"label\_cleaning": false\}'} for a cross-validated
 ablation.
