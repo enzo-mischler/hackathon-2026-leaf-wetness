@@ -12,6 +12,9 @@ Contributions (all True by default, each can be disabled for the ablation study)
                       depression, of rain, night-time statistics, 24-hour humidity profile, ...)
     hourly_stacking   a model of the hourly wetness fraction (target h of the hourly files), whose
                       out-of-fold predictions are given to the daily model as extra variables
+    neural_hourly     a second model of the hourly wet fraction, a neural network (1D convolutions
+                      and a bidirectional GRU) that reads 72 hours of inputs around each day; its
+                      out-of-fold predictions are stacked in the same way (see neural.py)
     label_cleaning    training days on which the sensor is judged unreliable are discarded: periods
                       where the station's measurements stay far from what a model trained on the
                       other stations expects (dead sensor, sensor stuck wet)
@@ -19,11 +22,15 @@ Contributions (all True by default, each can be disabled for the ablation study)
 The daily model is a gradient-boosted tree model trained on the absolute error, the competition
 metric. No external data are used. Nothing is learned from the test folder.
 """
+import os
+import tempfile
+
 import numpy as np
 import pandas as pd
 import lightgbm as lgb
 
 import features as F
+import neural
 
 NIGHT_HOURS = (1, 2, 3, 4, 5, 6, 7, 22, 23, 24)
 
@@ -61,11 +68,12 @@ def _hourly_outputs(keys, p):
 
 
 class Model:
-    def __init__(self, hourly_features=True, hourly_stacking=True, label_cleaning=True,
+    def __init__(self, hourly_features=True, hourly_stacking=True, neural_hourly=True, label_cleaning=True,
                  n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1):
         self.hourly_features = hourly_features      # contribution 1
         self.hourly_stacking = hourly_stacking      # contribution 2
-        self.label_cleaning = label_cleaning        # contribution 3
+        self.neural_hourly = neural_hourly          # contribution 3
+        self.label_cleaning = label_cleaning        # contribution 4
         self.n_folds = n_folds
         self.cleaning_window = cleaning_window      # days
         self.cleaning_threshold = cleaning_threshold  # hours
@@ -75,7 +83,7 @@ class Model:
     # ------------------------------------------------------------------ tables
 
     def _tables(self, folder):
-        need_hourly = self.hourly_features or self.hourly_stacking
+        need_hourly = self.hourly_features or self.hourly_stacking or self.neural_hourly
         ht = F.hourly_table(F.read_hourly(folder)) if need_hourly else None
         agg = F.daily_from_hourly(ht) if need_hourly else None
         return F.daily_table(F.read_daily(folder), F.read_stations(folder), agg), ht
@@ -116,6 +124,22 @@ class Model:
             self.hourly_model_ = self._lgb(HOURLY_PARAMS).fit(ht.loc[ok, self.hourly_cols_], y[ok])
             d = d.merge(_hourly_outputs(ht, p), on=["station_id", "date"], how="left")
 
+        if self.neural_hourly:
+            # same principle with the neural network, trained in a separate process
+            self.neural_dir_ = tempfile.mkdtemp(prefix="leafwet_neural_")
+            Xn, Yn, keys = neural.build_windows(ht)
+            nfold = keys.station_id.map(pd.Series(folds, index=d.station_id.values).groupby(level=0).first())
+            np.save(os.path.join(self.neural_dir_, "X.npy"), Xn)
+            np.save(os.path.join(self.neural_dir_, "Y.npy"), Yn)
+            np.save(os.path.join(self.neural_dir_, "fold.npy"), nfold.fillna(-1).values.astype(int))
+            np.save(os.path.join(self.neural_dir_, "seed.npy"), np.array(self.seed))
+            del Xn, Yn
+            neural.run_worker("train", self.neural_dir_)
+            q = np.load(os.path.join(self.neural_dir_, "oof.npy"))
+            d = d.merge(neural.daily_outputs(keys, q), on=["station_id", "date"], how="left")
+            for f in ("X.npy", "Y.npy", "fold.npy", "oof.npy"):
+                os.remove(os.path.join(self.neural_dir_, f))
+
         self.daily_cols_ = self._daily_features(d)
         X, y = d[self.daily_cols_], d.dh.values
         keep = np.ones(len(d), dtype=bool)
@@ -151,6 +175,15 @@ class Model:
         if self.hourly_stacking:
             p = self.hourly_model_.predict(ht[self.hourly_cols_])
             d = d.merge(_hourly_outputs(ht, p), on=["station_id", "date"], how="left")
+        if self.neural_hourly:
+            Xn, _, keys = neural.build_windows(ht)
+            np.save(os.path.join(self.neural_dir_, "X.npy"), Xn)
+            del Xn
+            neural.run_worker("predict", self.neural_dir_)
+            q = np.load(os.path.join(self.neural_dir_, "pred.npy"))
+            d = d.merge(neural.daily_outputs(keys, q), on=["station_id", "date"], how="left")
+            for f in ("X.npy", "pred.npy"):
+                os.remove(os.path.join(self.neural_dir_, f))
         for c in self.daily_cols_:
             if c not in d:
                 d[c] = np.nan

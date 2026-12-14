@@ -226,7 +226,7 @@ Each contribution is a boolean parameter of \code{Model}; Table~\ref{tab:ablatio
 cross-validated score when one of them is disabled.
 Only the hourly stacking carries a clear gain (\diffNoStacking~h when removed). Once the hourly
 model is stacked, the hourly-derived daily variables become redundant (\diffNoFeatures~h), although
-they are worth 0.17~h without it; the label cleaning brings \diffNoCleaning~h, within the noise of
+they are worth about 0.16~h without it; the label cleaning brings \diffNoCleaning~h, within the noise of
 the validation.
 
 \begin{table}[h]
@@ -247,20 +247,50 @@ same configurations will be added on Thursday.}
 \label{tab:ablation}
 \end{table}
 
+\section{Other models and data tested}
+
+Table~\ref{tab:tested} summarises what we tried beyond the model above. These screening runs use a
+faster variant of the protocol (same station folds, daily model with 300 trees, hourly predictions
+produced once for all folds), so they are comparable with each other but not with
+Table~\ref{tab:ablation}; the reference of this protocol is 3.00~h.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{p{7.3cm}cp{6.2cm}}
+\toprule
+Variant & MAE (h) & Reading \\
+\midrule
+Reference: stacked tree hourly model & 3.00 & \\
+Neural hourly model (convolutions + GRU on 72~h) instead of the tree hourly model & 2.98 & better at the hourly level in all five folds \\
+\textbf{Tree and neural hourly models, both stacked} & \textbf{2.96} & \textbf{kept}: being validated with the full protocol \\
+Leaf water balance simulator alone (7 parameters) & 3.46 & as good as the kit baseline without learning \\
+Simulator outputs added to our model & 3.00 & no gain: the hourly model already captures it \\
+Average of 3 seeds; of LightGBM, XGBoost, CatBoost & 2.99 & gain below 0.01~h \\
+ERA5 cloud cover, dew point, soil moisture$^{\ast}$ & $+0.01$ to $+0.03$ & no gain; tested on 10 stations only \\
+\bottomrule
+\end{tabular}
+\caption{Screening of other models and data (mean MAE over mainland stations, fast protocol).
+$^{\ast}$ERA5 through the Open-Meteo archive API, leave-one-station-out on the 10 training stations
+downloaded so far; the difference with the same model without ERA5 is given.}
+\label{tab:tested}
+\end{table}
+
+The leaf water balance simulator, proposed in the team, deserves a remark: with default physical
+parameters and no learning it matches the baseline of the kit, which confirms that wetness is mostly
+governed by rain, humidity and radiation at the hourly scale. It does not add to the stacked model
+because the hourly model learns the same dynamics from the data.
+
 \section{Limits and next steps}
 
 \begin{itemize}
-\item \textbf{No explicit physics.} A calibrated hourly leaf water balance (rain and dew filling a
-reservoir, evaporation emptying it~\cite{mu}) is a natural additional input for the hourly model;
-it has been proposed in the team but not yet evaluated on the real data.
-\item \textbf{No external data yet.} Reanalyses (ERA5-Land dew point, soil moisture, cloud cover)
-could inform dew formation, which the station inputs describe only indirectly.
+\item \textbf{External data did not help so far.} ERA5 at 0.25\textdegree{} was tested on 10 stations
+only; finer sources (observed cloud cover and visibility at neighbouring M\'et\'eo-France stations,
+local relief) have not been tried.
 \item \textbf{Validation by station only.} The test years are also unseen years; a validation that
 holds out both stations and years would be closer to the competition.
 \item \textbf{Two of the three contributions are weak.} The label cleaning removes a quarter of the
 training days for almost no gain and cannot help with failures in the test labels; the hourly-derived
 variables are redundant with the stacked hourly model. Both are candidates for replacement.
-\item \textbf{A single model.} No ensembling over seeds or model families has been tried.
 \end{itemize}
 
 \section{Reproducibility, compliance and external data}
