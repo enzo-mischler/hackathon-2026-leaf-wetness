@@ -224,6 +224,10 @@ from it on a 31-day average are removed from the training set.
 
 Each contribution is a boolean parameter of \code{Model}; Table~\ref{tab:ablation} gives the
 cross-validated score when one of them is disabled.
+Only the hourly stacking carries a clear gain (\diffNoStacking~h when removed). Once the hourly
+model is stacked, the hourly-derived daily variables become redundant (\diffNoFeatures~h), although
+they are worth 0.17~h without it; the label cleaning brings \diffNoCleaning~h, within the noise of
+the validation.
 
 \begin{table}[h]
 \centering\small
@@ -253,8 +257,9 @@ it has been proposed in the team but not yet evaluated on the real data.
 could inform dew formation, which the station inputs describe only indirectly.
 \item \textbf{Validation by station only.} The test years are also unseen years; a validation that
 holds out both stations and years would be closer to the competition.
-\item \textbf{The cleaning is conservative in effect.} It removes many days for a small gain, and it
-cannot help with failures in the test labels.
+\item \textbf{Two of the three contributions are weak.} The label cleaning removes a quarter of the
+training days for almost no gain and cannot help with failures in the test labels; the hourly-derived
+variables are redundant with the stacked hourly model. Both are candidates for replacement.
 \item \textbf{A single model.} No ensembling over seeds or model families has been tried.
 \end{itemize}
 

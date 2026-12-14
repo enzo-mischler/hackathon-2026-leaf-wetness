@@ -9,6 +9,10 @@
    3.23
   ],
   [
+   "Without hourly features",
+   2.944
+  ],
+  [
    "Without hourly stacking",
    3.072
   ],
@@ -21,7 +25,5 @@
    2.942
   ]
  ],
- "missing": [
-  "cv_no_hourly_features"
- ]
+ "missing": []
 }
