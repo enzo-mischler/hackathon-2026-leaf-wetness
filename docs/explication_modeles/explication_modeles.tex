@@ -1,0 +1,217 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage{microtype,graphicx,booktabs,enumitem,xcolor,titlesec,array}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue!60!black]{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\titleformat*{\section}{\large\bfseries}
+\titleformat*{\subsection}{\normalsize\bfseries}
+\titlespacing*{\section}{0pt}{12pt}{4pt}
+\titlespacing*{\subsection}{0pt}{8pt}{2pt}
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}
+\frenchsetup{StandardLists=true}
+\setlist{nosep,leftmargin=1.4em}
+\newcommand{\code}[1]{\texttt{#1}}
+\begin{document}
+
+\begin{center}
+{\Large\bfseries Comprendre nos modèles}\\[3pt]
+Note interne au groupe -- Hackathon 2026, durée d'humectation foliaire -- 15 décembre 2026
+\end{center}
+
+\section{L'essentiel}
+
+\begin{itemize}
+\item On prédit \code{dh}, le nombre d'heures par jour où les feuilles sont mouillées, sur des
+\textbf{stations jamais vues}. La note est la MAE : l'erreur moyenne, en heures par jour.
+\item Notre modèle travaille en \textbf{deux étages}. Deux modèles estiment d'abord, heure par heure, si
+la feuille est mouillée ; un troisième en déduit la durée du jour.
+\item Nous avons trois versions. \textbf{La v3 a été soumise : 2,439~h} au classement public. Ses
+variantes sont très proches, à quelques centièmes d'heure.
+\end{itemize}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{7.6cm}ccc@{}}
+\toprule
+Modèle & Ce qui le distingue & \shortstack{Toutes\\années} & \shortstack{2021--\\2025} & \shortstack{Kaggle\\public} \\
+\midrule
+Modèle du kit & un seul étage, 15 variables du jour et la saison & 3,47 & 3,06 & -- \\
+v1 & deux étages, étage horaire à arbres & 2,94 & 2,47 & -- \\
+v2 & v1 + réseau de neurones horaire & 2,88 & 2,41 & -- \\
+v3 sans pondération & v2 + variables physiques + modèle du jour plus long & \textbf{2,87} & 2,40 & -- \\
+v3 & la précédente + priorité aux années récentes & 2,92 & \textbf{2,38} & \textbf{2,44} \\
+\bottomrule
+\end{tabular}
+\caption{MAE en h/jour. Les deux colonnes centrales viennent de notre validation, sur les 35 stations
+de métropole, chacune prédite par un modèle qui ne l'a jamais vue.}
+\end{table}
+
+\section{Comment le modèle fonctionne}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.4cm and 0.6cm,
+  b/.style={draw=black!45,rounded corners=2pt,align=center,font=\footnotesize,minimum height=1.05cm,text width=3.5cm},
+  c/.style={b,draw=blue!55!black,fill=blue!7},
+  a/.style={-{Stealth[length=1.8mm]},semithick,black!70}]
+\node[b] (h) {Météo horaire\\(humidité, pluie, vent\dots)};
+\node[c,right=of h] (t) {\textbf{Arbres horaires}\\heure mouillée ?};
+\node[c,below=of t] (n) {\textbf{Réseau de neurones}\\heure mouillée ?};
+\node[c,right=of t] (j) {\textbf{Modèle du jour}\\durée \code{dh}, de 0 à 24 h};
+\node[b,below=of h] (d) {Météo du jour et voisins,\\saison, position};
+\draw[a] (h)--(t); \draw[a] (h.south east) -- (n.north west); \draw[a] (t)--(j); \draw[a] (n.east) -| (j.south);
+\draw[a] (d.south) -- ++(0,-0.35) -| ([xshift=8mm]j.south);
+\end{tikzpicture}
+\caption{Les deux étages. En bleu, les trois modèles appris.}
+\end{figure}
+
+\subsection*{Pourquoi passer par l'heure ?}
+L'humectation se joue à l'heure : la rosée se dépose la nuit, la pluie mouille, le soleil
+du matin sèche. Une moyenne journalière efface tout cela. Or les fichiers horaires donnent aussi la part
+de chaque heure où la feuille est mouillée, et la somme des 24~heures redonne presque exactement
+\code{dh}. On apprend donc sur 3,3~millions d'heures. C'est l'idée qui rapporte le plus :
+sans cet étage, la v1 passe de 2,94 à 3,07~h.
+
+\subsection*{Modèle 1 : les arbres horaires (LightGBM)}
+\begin{itemize}
+\item \textbf{Principe.} 300 petits arbres de décision qui se corrigent l'un après l'autre. Chacun pose des
+questions du type \og l'humidité dépasse-t-elle 90~\%~? \fg{}, \og a-t-il plu depuis trois heures~? \fg{}.
+\item \textbf{Ce qu'il voit.} Une heure à la fois, décrite par 55 variables que nous avons construites :
+pluie cumulée, temps depuis la dernière pluie, écart au point de rosée (plus il est faible,
+plus l'air est proche de condenser), valeurs des heures voisines.
+\item \textbf{Force et limite.} Rapide, et il accepte les données manquantes. Mais il ne connaît du passé
+que ce que nous lui avons préparé.
+\end{itemize}
+
+\subsection*{Modèle 2 : le réseau de neurones horaire}
+\begin{itemize}
+\item \textbf{Principe.} Il lit d'un bloc 72~heures de météo (veille, jour, lendemain) et prédit les
+24~heures du jour ensemble. Des \emph{convolutions} repèrent des motifs courts, comme une averse ou
+une montée d'humidité ; un \emph{GRU bidirectionnel}, une couche à mémoire, parcourt ensuite la séquence dans
+les deux sens.
+\item \textbf{Ce qu'il voit.} 11 mesures horaires presque brutes, plus l'heure et la saison. Il construit
+lui-même ses indicateurs.
+\item \textbf{Force et limite.} Plus précis que les arbres à l'heure, dans chacun des cinq
+groupes de validation. Mais c'est lui qui prend l'essentiel du temps : l'entraînement complet passe
+d'environ 5 à 30~minutes.
+\end{itemize}
+
+\textbf{Pourquoi garder les deux ?} Ils ne se trompent pas aux mêmes endroits. Sur un même banc
+d'essai rapide, on obtient 3,00~h avec les arbres, 2,98~h avec le réseau et 2,96~h avec les deux.
+
+\subsection*{Modèle 3 : le modèle du jour (LightGBM)}
+\begin{itemize}
+\item \textbf{Principe.} Encore des arbres, mais une ligne par jour. Il reçoit les prédictions des deux
+modèles horaires et 149 variables du jour.
+\item \textbf{Pourquoi ne pas simplement additionner les 24 heures ?} La somme estime une
+\emph{moyenne}, alors que la MAE récompense la \emph{médiane}. Ce modèle est entraîné directement sur
+l'erreur absolue et corrige aussi les biais des deux autres : la somme brute du réseau donne
+3,18~h, contre 2,96~h après correction, sur le banc d'essai rapide.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{journees.pdf}
+\caption{Trois journées réelles, sur des stations que les modèles n'avaient pas vues. À gauche et au centre,
+des journées d'erreur médiane dans leur catégorie. À droite, le capteur indique zéro alors que les deux
+modèles attendent plus de 6~h. Si c'est une panne, aucun modèle météo ne peut la prévoir.}
+\end{figure}
+
+\section{Deux précautions à connaître}
+
+\textbf{Pas de fuite entre les étages.} Si le modèle du jour s'entraînait avec des prédictions horaires
+faites sur des stations déjà connues, il leur ferait trop confiance. On découpe donc les
+stations en cinq groupes : chaque groupe est prédit par des modèles entraînés sur les
+quatre autres.
+
+\textbf{Nettoyage des étiquettes.} Certains capteurs restent en panne pendant des mois. Quand une station
+s'écarte en moyenne de plus de 3~h, sur 31 jours, de ce que prédit un modèle appris sur les autres,
+on retire ces jours de l'entraînement, soit environ un quart des données. Le gain mesuré
+est faible (0,01~h), de l'ordre du bruit. Les données de validation et de test ne sont jamais nettoyées.
+
+\section{Ce que change chaque version}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{versions.pdf}
+\caption{MAE de validation par période. En bleu foncé, la meilleure version de chaque période.}
+\end{figure}
+
+\textbf{v1 : le passage à deux étages.} Arbres horaires, modèle du jour et nettoyage. Le plus gros saut :
+de 3,47 à 2,94~h.
+
+\textbf{v2 : le réseau de neurones.} Il s'ajoute aux arbres horaires sans les remplacer. Gain : 0,06~h.
+
+\textbf{v3 sans pondération : la physique.} Neuf variables tirées de la littérature sont
+ajoutées aux arbres horaires, et le modèle du jour passe de 600 à 800 arbres. Les variables décrivent :
+\begin{itemize}
+\item l'écart au point de rosée \emph{à la hauteur du capteur}, et non à celle de la station météo ;
+\item la clarté du ciel : par nuit claire, les feuilles se refroidissent et la rosée se forme ;
+\item le bilan d'énergie d'une surface mouillée (Penman-Monteith) : va-t-elle sécher ou condenser ?
+\end{itemize}
+Gain total : 0,01 à 0,02~h. C'est peu, mais cette version bat la v2 sur toutes les années et sur
+les récentes.
+
+\textbf{v3 : le pari sur les années récentes.} Les jours d'avant 2019 comptent quatre fois moins dans le
+modèle du jour, car l'erreur y est bien plus forte et le test porte sur 2024 et 2026. On gagne
+0,02~h sur 2021--2025 et on perd 0,17~h sur 2015--2018, qui ne sont pas dans le test.
+
+\section{Ce que nous avons essayé sans le garder}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{6.6cm}>{\raggedright\arraybackslash}p{9.6cm}@{}}
+\toprule
+Piste & Résultat \\
+\midrule
+Simulateur du réservoir d'eau sur la feuille (idée d'Ethan) & 3,46~h seul, \emph{sans aucun apprentissage} : autant que
+le modèle du kit. N'ajoute rien une fois combiné, l'étage horaire apprend déjà cette dynamique. \\
+XGBoost et CatBoost en plus de LightGBM & gain inférieur à 0,01~h \\
+Moyenne de trois réseaux, réseau plus riche & aucun gain utile une fois combinés au reste \\
+Données externes ERA5 (nuages, sol) & aucun gain, testé sur 10 stations seulement \\
+Retirer la position des stations & légèrement moins bon \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Quelle version choisir ?}
+
+\begin{itemize}
+\item \textbf{v3} : la meilleure sur les années proches du test, et 2,439~h en public, proche des 2,38~h
+de la validation. C'est un pari raisonnable, pas une certitude.
+\item \textbf{v3 sans pondération} : le choix prudent, meilleure sur l'ensemble des années.
+\end{itemize}
+L'écart entre les deux est de 0,02~h sur les années récentes. Le score public ne porte que sur une partie
+des stations de test : une différence aussi petite ne suffira pas à trancher.
+
+\textbf{Pourquoi ne descend-on pas beaucoup plus bas ?} Une bonne part de l'erreur vient des capteurs.
+Les jours où le capteur indique zéro alors que le modèle attend au moins 6~h sont 3,5~\% des jours,
+mais 13~\% de l'erreur totale (mesuré sur la v2).
+
+\section{S'y retrouver dans le code}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Élément & Où, et comment le désactiver \\
+\midrule
+Variables horaires et journalières & \code{src/features.py}, \code{hourly\_features=False} (agrégats horaires du jour) \\
+Arbres horaires & \code{src/model.py}, \code{hourly\_stacking=False} \\
+Réseau de neurones & \code{src/neural.py}, \code{neural\_hourly=False} \\
+Nettoyage des étiquettes & \code{src/model.py}, \code{label\_cleaning=False} \\
+Variables physiques (v3) & \code{src/features.py}, \code{physical\_features=False} \\
+Priorité aux années récentes (v3) & \code{src/model.py}, \code{recent\_weighting=False} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Le code par défaut est la v3. Pour les résultats détaillés et les références, voir
+\code{docs/report/report.pdf}.
+
+\end{document}
