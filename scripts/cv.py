@@ -49,6 +49,7 @@ def main():
         m = Model(**params).fit_tables(d[fold != i], ht[hfold != i].reset_index(drop=True))
         p = m.predict_tables(d[fold == i], ht[hfold == i].reset_index(drop=True))
         p["truth"] = d.dh.values[fold == i]
+        p = pd.concat([p, m.parts_], axis=1)      # predictions of each model of the final average
         parts.append(p)
         e = (p.dh - p.truth).abs()
         print(f"fold {i}: {p.station_id.nunique()} stations, MAE {e.mean():.3f} h, "

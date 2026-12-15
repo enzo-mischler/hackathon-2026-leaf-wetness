@@ -77,6 +77,11 @@ def run_worker(mode, workdir):
 
 def _device(torch):
     if torch.cuda.is_available():
+        # Left alone, cuDNN reserves 13 GB for the dilated convolutions and picks an algorithm ten
+        # times slower on a T4 (425 against 43 ms per step): time the algorithms, cap the memory.
+        torch.backends.cudnn.benchmark = True
+        total = torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.0, 4 * 2**30 / total))
         return torch.device("cuda")
     if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
         return torch.device("mps")

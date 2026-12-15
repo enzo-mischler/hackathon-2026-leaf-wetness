@@ -18,9 +18,16 @@ Contributions (all True by default, each can be disabled for the ablation study)
     label_cleaning    training days on which the sensor is judged unreliable are discarded: periods
                       where the station's measurements stay far from what a model trained on the
                       other stations expects (dead sensor, sensor stuck wet)
+    distribution_model  a second daily tree model, which predicts the probability of each duration
+                      (25 classes of one hour) and returns the median of that distribution
+    direct_gru        a neural network that reads 120 hours of inputs and predicts the duration of
+                      the day directly (see direct.py)
 
 The daily model is a gradient-boosted tree model trained on the absolute error, the competition
-metric. No external data are used. Nothing is learned from the test folder.
+metric, averaged over daily_seeds random seeds. The final prediction is a weighted average of the
+daily model and of the last two models (BLEND, weights rescaled when a model is disabled). With
+distribution_model=False, direct_gru=False and daily_seeds=1, the model is version 3.
+No external data are used. Nothing is learned from the test folder.
 """
 import os
 import tempfile
@@ -29,6 +36,7 @@ import numpy as np
 import pandas as pd
 import lightgbm as lgb
 
+import direct
 import features as F
 import neural
 
@@ -40,6 +48,12 @@ DAILY_PARAMS = dict(objective="l1", learning_rate=0.05, n_estimators=800, num_le
 HOURLY_PARAMS = dict(objective="cross_entropy", learning_rate=0.1, n_estimators=300, num_leaves=127,
                      min_child_samples=200, colsample_bytree=0.7, subsample=0.5, subsample_freq=1,
                      verbose=-1)
+DISTRIBUTION_PARAMS = dict(objective="multiclass", learning_rate=0.08, n_estimators=120, num_leaves=31,
+                           min_child_samples=200, colsample_bytree=0.3, subsample=0.8, subsample_freq=1,
+                           verbose=-1)
+# weights of the final average, rounded from weights learned on other stations
+BLEND = {"main": 0.5, "distribution": 0.3, "direct_gru": 0.2}
+MAX_THREADS = 16      # LightGBM gets slower beyond, on machines with many cores
 # variables of the daily table built from the hourly files (removed when hourly_features is False)
 HOURLY_DERIVED_PREFIXES = ("hu", "hdpd", "hrr", "hwet", "hsince", "hdry", "hvx", "hcalm", "hrg", "ht_i5")
 
@@ -67,9 +81,22 @@ def _hourly_outputs(keys, p):
     return out.join(wide).reset_index()
 
 
+def _median_duration(classes, proba):
+    """Median of the predicted distribution. Class 0 is a dry day, class j a duration in (j - 1, j] hours."""
+    full = np.zeros((len(proba), 25))
+    full[:, np.asarray(classes, int)] = proba
+    cum = full.cumsum(1)
+    j = (cum >= 0.5 - 1e-12).argmax(1)
+    row = np.arange(len(full))
+    below = np.where(j > 0, cum[row, j - 1], 0.0)
+    inside = np.clip((0.5 - below) / np.maximum(full[row, j], 1e-9), 0, 1)
+    return np.where(j == 0, 0.0, j - 1 + inside)
+
+
 class Model:
     def __init__(self, hourly_features=True, hourly_stacking=True, neural_hourly=True, label_cleaning=True,
-                 physical_features=True, recent_weighting=True, old_weight=0.25, recent_from=2019,
+                 physical_features=True, recent_weighting=True,
+                 distribution_model=True, direct_gru=True, daily_seeds=2, direct_seeds=2, old_weight=0.25, recent_from=2019,
                  n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1):
         self.hourly_features = hourly_features      # contribution 1
         self.hourly_stacking = hourly_stacking      # contribution 2
@@ -77,18 +104,22 @@ class Model:
         self.label_cleaning = label_cleaning        # contribution 4
         self.physical_features = physical_features  # physics-based hourly variables (features.PHYSICAL)
         self.recent_weighting = recent_weighting    # training days before recent_from weigh old_weight
+        self.distribution_model = distribution_model  # median of a predicted distribution, in the average
+        self.direct_gru = direct_gru                # network of the daily duration, in the average
+        self.daily_seeds = daily_seeds
+        self.direct_seeds = direct_seeds
         self.old_weight = old_weight
         self.recent_from = recent_from
         self.n_folds = n_folds
         self.cleaning_window = cleaning_window      # days
         self.cleaning_threshold = cleaning_threshold  # hours
         self.seed = seed
-        self.n_jobs = n_jobs
+        self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
 
     def _tables(self, folder):
-        need_hourly = self.hourly_features or self.hourly_stacking or self.neural_hourly
+        need_hourly = self.hourly_features or self.hourly_stacking or self.neural_hourly or self.direct_gru
         st = F.read_stations(folder)
         ht = F.hourly_table(F.read_hourly(folder), st if self.physical_features else None) if need_hourly else None
         agg = F.daily_from_hourly(ht) if need_hourly else None
@@ -100,8 +131,8 @@ class Model:
             cols = [c for c in cols if not c.startswith(HOURLY_DERIVED_PREFIXES)]
         return cols
 
-    def _lgb(self, params):
-        return lgb.LGBMRegressor(**params, random_state=self.seed, n_jobs=self.n_jobs)
+    def _lgb(self, params, seed=0):
+        return lgb.LGBMRegressor(**params, random_state=self.seed + seed, n_jobs=self.n_jobs)
 
     # ------------------------------------------------------------------ fit
 
@@ -171,8 +202,31 @@ class Model:
             self.n_discarded_ = int((~keep).sum())
 
         self.n_train_ = int(keep.sum())
-        self.daily_model_ = self._lgb(DAILY_PARAMS).fit(X[keep], y[keep], sample_weight=w[keep])
+        self.daily_models_ = [self._lgb(DAILY_PARAMS, s).fit(X[keep], y[keep], sample_weight=w[keep])
+                              for s in range(self.daily_seeds)]
+        if self.distribution_model:
+            classes = np.clip(np.ceil(y[keep] - 1e-9), 0, 24).astype(int)
+            self.distribution_model_ = lgb.LGBMClassifier(
+                **DISTRIBUTION_PARAMS, random_state=self.seed, n_jobs=self.n_jobs
+            ).fit(X[keep], classes, sample_weight=w[keep])
+        if self.direct_gru:
+            self._fit_direct(ht, d, y, w, keep)
         return self
+
+    def _fit_direct(self, ht, d, y, w, keep):
+        """Network of the daily duration, trained on the same days and weights as the daily model."""
+        self.direct_dir_ = tempfile.mkdtemp(prefix="leafwet_direct_")
+        Xn, Hn, keys = direct.build_windows(ht)
+        lab = pd.DataFrame({"station_id": d.station_id.values, "date": d.date.values, "y": y, "w": w})[keep]
+        lab = keys.merge(lab, on=["station_id", "date"], how="left")
+        for name, a in (("X", Xn), ("H", Hn), ("y", lab.y.values.astype(np.float32)),
+                        ("w", lab.w.fillna(0).values.astype(np.float32)),
+                        ("conf", np.array([self.seed, self.direct_seeds]))):
+            np.save(os.path.join(self.direct_dir_, name + ".npy"), a)
+        del Xn, Hn
+        direct.run_worker("train", self.direct_dir_)
+        for name in ("X", "H", "y", "w", "conf"):
+            os.remove(os.path.join(self.direct_dir_, name + ".npy"))
 
     # ------------------------------------------------------------------ predict
 
@@ -196,6 +250,26 @@ class Model:
         for c in self.daily_cols_:
             if c not in d:
                 d[c] = np.nan
-        dh = np.clip(self.daily_model_.predict(d[self.daily_cols_]), 0, 24)
+        X = d[self.daily_cols_]
+        seeds = [np.clip(m.predict(X), 0, 24) for m in self.daily_models_]
+        parts = {"main": np.mean(seeds, axis=0)}
+        if self.distribution_model:
+            m = self.distribution_model_
+            parts["distribution"] = _median_duration(m.classes_, m.predict_proba(X))
+        if self.direct_gru:
+            Xn, _, keys = direct.build_windows(ht)
+            np.save(os.path.join(self.direct_dir_, "X.npy"), Xn)
+            del Xn
+            direct.run_worker("predict", self.direct_dir_)
+            keys["p"] = np.load(os.path.join(self.direct_dir_, "pred.npy"))
+            parts["direct_gru"] = d[["station_id", "date"]].merge(keys, on=["station_id", "date"], how="left").p.values
+            for f in ("X.npy", "pred.npy"):
+                os.remove(os.path.join(self.direct_dir_, f))
+        # days without a prediction of the network (no hourly data): average of the other models
+        P = np.column_stack(list(parts.values()))
+        W = np.array([BLEND[k] for k in parts]) * np.isfinite(P)
+        dh = np.clip((np.nan_to_num(P) * W).sum(1) / W.sum(1), 0, 24)
+        # each part is kept for the ablation study (scripts/cv.py)
+        self.parts_ = pd.DataFrame({**parts, **{f"main_seed{s}": v for s, v in enumerate(seeds)}})
         return pd.DataFrame({"station_id": d.station_id.values,
                              "date": d.date.dt.strftime("%Y-%m-%d").values, "dh": dh})
