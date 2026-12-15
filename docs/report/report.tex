@@ -292,18 +292,34 @@ parameters and no learning it matches the baseline of the kit, which confirms th
 governed by rain, humidity and radiation at the hourly scale. It does not add to the stacked model
 because the hourly model learns the same dynamics from the data.
 
-\paragraph{Variant weighted towards recent years (v3).} Following the literature on physical models
-\cite{sentelhas2006}, we added hourly variables to the tree hourly model: dew-point depression at the
-height of the sensor (unsheltered temperature minus dew point), hourly clearness index carried into
-the night, estimated net radiation and a Penman--Monteith latent heat flux of a wet surface. We also
-lengthened the daily model (800 trees, 30\,\% of the variables per tree) and gave a weight of 0.25 to
-training days before 2019 (switches \code{physical\_features} and \code{recent\_weighting}). With the
-full protocol of Table~\ref{tab:ablation}, this variant scores 2.92~h over all years (2.88~h for the
-complete model above) but 2.38~h instead of 2.41~h on 2021--2025, with 23 of 35 stations improved
-(mean difference $-0.033 \pm 0.011$~h). It trades accuracy on the old, less reliable years for
-accuracy on years close to the test years. A richer neural network (16 inputs,
-12 epochs), station climate normals, removing the coordinates and a Huber loss brought nothing or
-degraded the score.
+\paragraph{Physical variables and recent-year weighting (v3).} Following the literature on physical
+models \cite{sentelhas2006}, we added hourly variables to the tree hourly model (switch
+\code{physical\_features}): dew-point depression at the height of the sensor (unsheltered temperature
+minus dew point), hourly clearness index carried into the night, estimated net radiation and a
+Penman--Monteith latent heat flux of a wet surface. We also lengthened the daily model (800 trees,
+30\,\% of the variables per tree) and tested a weight of 0.25 for training days before 2019 (switch
+\code{recent\_weighting}). Table~\ref{tab:v3} gives the full protocol of Table~\ref{tab:ablation}.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcc}
+\toprule
+Variant & MAE, all years (h) & MAE, 2021--2025 (h) \\
+\midrule
+Complete model above (v2) & 2.88 & 2.41 \\
+v3 without recent-year weighting & \textbf{2.87} & 2.40 \\
+v3 without physical variables & 2.93 & 2.40 \\
+v3 (physical variables and weighting) & 2.92 & \textbf{2.38} \\
+\bottomrule
+\end{tabular}
+\caption{Variants of the third version (mean MAE over mainland stations, full protocol).}
+\label{tab:v3}
+\end{table}
+
+The physical variables bring 0.01 to 0.02~h. The weighting trades accuracy on the old, less reliable
+years (3.63~h instead of 3.46~h on 2015--2018) for 0.02~h on the years close to the test years.
+Averaging three neural networks, a richer neural network (16 inputs, 12 epochs), station climate
+normals, removing the coordinates and a Huber loss brought nothing or degraded the score.
 
 \section{Limits and next steps}
 
