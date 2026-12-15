@@ -29,9 +29,9 @@ Note interne au groupe -- Hackathon 2026, durée d'humectation foliaire -- 15 d�
 \item On prédit \code{dh}, le nombre d'heures par jour où les feuilles sont mouillées, sur des
 \textbf{stations jamais vues}. La note est la MAE : l'erreur moyenne, en heures par jour.
 \item Notre modèle travaille en \textbf{deux étages}. Deux modèles estiment d'abord, heure par heure, si
-la feuille est mouillée ; un troisième en déduit la durée du jour.
-\item Nous avons trois versions. \textbf{La v3 a été soumise : 2,439~h} au classement public. Ses
-variantes sont très proches, à quelques centièmes d'heure.
+la feuille est mouillée ; trois modèles en déduisent ensuite la durée du jour, et on fait leur moyenne.
+\item \textbf{La v4 est notre modèle actuel : 2,432~h} au classement public, contre 2,439~h pour la v3.
+Les dernières versions sont proches, à quelques centièmes d'heure.
 \end{itemize}
 
 \begin{table}[h]
@@ -43,8 +43,9 @@ Modèle & Ce qui le distingue & \shortstack{Toutes\\années} & \shortstack{2021-
 Modèle du kit & un seul étage, 15 variables du jour et la saison & 3,47 & 3,06 & -- \\
 v1 & deux étages, étage horaire à arbres & 2,94 & 2,47 & -- \\
 v2 & v1 + réseau de neurones horaire & 2,88 & 2,41 & -- \\
-v3 sans pondération & v2 + variables physiques + modèle du jour plus long & \textbf{2,87} & 2,40 & -- \\
-v3 & la précédente + priorité aux années récentes & 2,92 & \textbf{2,38} & \textbf{2,44} \\
+v3 sans pondération & v2 + variables physiques + modèle du jour plus long & \textbf{2,87} & 2,40 & 2,534 \\
+v3 & la précédente + priorité aux années récentes & 2,92 & 2,38 & 2,439 \\
+v4 & v3 + deux autres modèles du jour, en moyenne & 2,91 & \textbf{2,36} & \textbf{2,432} \\
 \bottomrule
 \end{tabular}
 \caption{MAE en h/jour. Les deux colonnes centrales viennent de notre validation, sur les 35 stations
@@ -67,7 +68,7 @@ de métropole, chacune prédite par un modèle qui ne l'a jamais vue.}
 \draw[a] (h)--(t); \draw[a] (h.south east) -- (n.north west); \draw[a] (t)--(j); \draw[a] (n.east) -| (j.south);
 \draw[a] (d.south) -- ++(0,-0.35) -| ([xshift=8mm]j.south);
 \end{tikzpicture}
-\caption{Les deux étages. En bleu, les trois modèles appris.}
+\caption{Les deux étages jusqu'à la v3. En bleu, les modèles appris. La v4 ajoute deux modèles du jour (voir plus loin).}
 \end{figure}
 
 \subsection*{Pourquoi passer par l'heure ?}
@@ -81,7 +82,7 @@ sans cet étage, la v1 passe de 2,94 à 3,07~h.
 \begin{itemize}
 \item \textbf{Principe.} 300 petits arbres de décision qui se corrigent l'un après l'autre. Chacun pose des
 questions du type \og l'humidité dépasse-t-elle 90~\%~? \fg{}, \og a-t-il plu depuis trois heures~? \fg{}.
-\item \textbf{Ce qu'il voit.} Une heure à la fois, décrite par 55 variables que nous avons construites :
+\item \textbf{Ce qu'il voit.} Une heure à la fois, décrite par 64 variables (55 avant la v3) que nous avons construites :
 pluie cumulée, temps depuis la dernière pluie, écart au point de rosée (plus il est faible,
 plus l'air est proche de condenser), valeurs des heures voisines.
 \item \textbf{Force et limite.} Rapide, et il accepte les données manquantes. Mais il ne connaît du passé
@@ -98,7 +99,7 @@ les deux sens.
 lui-même ses indicateurs.
 \item \textbf{Force et limite.} Plus précis que les arbres à l'heure, dans chacun des cinq
 groupes de validation. Mais c'est lui qui prend l'essentiel du temps : l'entraînement complet passe
-d'environ 5 à 30~minutes.
+d'environ 5 à 30~minutes sur un portable. La v4 complète prend 27~minutes sur la T4 de l'école.
 \end{itemize}
 
 \textbf{Pourquoi garder les deux ?} Ils ne se trompent pas aux mêmes endroits. Sur un même banc
@@ -161,6 +162,17 @@ les récentes.
 modèle du jour, car l'erreur y est bien plus forte et le test porte sur 2024 et 2026. On gagne
 0,02~h sur 2021--2025 et on perd 0,17~h sur 2015--2018, qui ne sont pas dans le test.
 
+\textbf{v4 : la moyenne de trois modèles du jour.} Trois modèles qui se trompent différemment valent mieux
+qu'un seul :
+\begin{itemize}
+\item \textbf{50~\%} : le modèle du jour de la v3, moyenné sur deux tirages aléatoires ;
+\item \textbf{30~\%} : des arbres qui prédisent la probabilité de chaque durée, par tranches d'une heure ;
+on en prend la médiane ;
+\item \textbf{20~\%} : un second réseau qui lit 120~heures de météo et prédit directement la durée du jour.
+\end{itemize}
+Gain : 0,020~h sur 2021--2025 (29 stations améliorées sur 35) et 0,011~h sur toutes les années. L'essentiel
+vient du réseau, pourtant moins bon que les arbres quand il est seul.
+
 \section{Ce que nous avons essayé sans le garder}
 
 \begin{table}[h]
@@ -173,7 +185,9 @@ Simulateur du réservoir d'eau sur la feuille (idée d'Ethan) & 3,46~h seul, \em
 le modèle du kit. N'ajoute rien une fois combiné, l'étage horaire apprend déjà cette dynamique. \\
 XGBoost et CatBoost en plus de LightGBM & gain inférieur à 0,01~h \\
 Moyenne de trois réseaux, réseau plus riche & aucun gain utile une fois combinés au reste \\
-Données externes ERA5 (nuages, sol) & aucun gain, testé sur 10 stations seulement \\
+Données externes : humidité du sol, satellites, stations Météo-France & au mieux 0,003~h, dans le bruit ; jamais de mesure d'humectation externe \\
+Retirer les périodes où le capteur rate la pluie & 0,03 à 0,08~h de \emph{perte} : les stations évaluées ont aussi des pannes, le modèle doit apprendre avec \\
+Transformer et autres réseaux, seuls & moins bons que nos arbres de 0,08 à 0,18~h \\
 Retirer la position des stations & légèrement moins bon \\
 \bottomrule
 \end{tabular}
@@ -182,21 +196,20 @@ Retirer la position des stations & légèrement moins bon \\
 \section{Quelle version choisir ?}
 
 \begin{itemize}
-\item \textbf{v3} : la meilleure sur les années proches du test, et 2,439~h en public, proche des 2,38~h
-de la validation. C'est un pari raisonnable, pas une certitude.
-\item \textbf{v3 sans pondération} : le choix prudent, meilleure sur l'ensemble des années.
+\item \textbf{v4} : la meilleure sur les années proches du test, en validation (2,36~h) comme en public (2,432~h).
+\item \textbf{v3} : la solution de repli, plus simple, à 0,007~h en public.
 \end{itemize}
-L'écart entre les deux est de 0,02~h sur les années récentes. Le score public ne porte que sur une partie
-des stations de test : une différence aussi petite ne suffira pas à trancher.
+Le score public ne porte que sur 7 des 14 stations de test : un écart aussi petit ne suffit pas à trancher, nous nous
+fions d'abord à la validation.
 
 \textbf{Pourquoi ne descend-on pas beaucoup plus bas ?} Une bonne part de l'erreur vient des capteurs.
-Les jours où le capteur indique zéro alors que le modèle attend au moins 6~h sont 3,5~\% des jours,
-mais 13~\% de l'erreur totale (mesuré sur la v2).
+Les jours où le capteur indique zéro alors que le modèle attend au moins 6~h sont 3,4~\% des jours,
+mais 14~\% de l'erreur totale (mesuré sur la v4). Autre mesure, sur 2021--2025 : les trimestres où le capteur rate au moins 30~\% des
+heures de pluie sont 15~\% des jours, mais 27~\% de l'erreur.
 
 \section{S'y retrouver dans le code}
 
-\begin{table}[h]
-\centering\small
+\begin{center}\small
 \begin{tabular}{@{}ll@{}}
 \toprule
 Élément & Où, et comment le désactiver \\
@@ -207,11 +220,13 @@ Réseau de neurones & \code{src/neural.py}, \code{neural\_hourly=False} \\
 Nettoyage des étiquettes & \code{src/model.py}, \code{label\_cleaning=False} \\
 Variables physiques (v3) & \code{src/features.py}, \code{physical\_features=False} \\
 Priorité aux années récentes (v3) & \code{src/model.py}, \code{recent\_weighting=False} \\
+Distribution par classes (v4) & \code{src/model.py}, \code{distribution\_model=False} \\
+Réseau direct du jour (v4) & \code{src/direct.py}, \code{direct\_gru=False} \\
 \bottomrule
 \end{tabular}
-\end{table}
+\end{center}
 
-Le code par défaut est la v3. Pour les résultats détaillés et les références, voir
+Le code par défaut est la v4. Pour les résultats détaillés et les références, voir
 \code{docs/report/report.pdf}.
 
 \end{document}

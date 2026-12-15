@@ -17,9 +17,12 @@ data/                  données Kaggle (non versionné)
   code_kit/            kit d'origine + petit jeu d'essai (sample/)
 docs/                  sujet, README du kit (code_kit_README.md)
   report/              rapport LaTeX (report.tex, report.pdf), figures, chiffres générés
+  presentation/        diapositives de soutenance (export Canva en PDF et PPTX), script des figures
 notebooks/             exploration
 src/                   dossier à rendre
-  model.py             classe Model : modèle horaire empilé dans un modèle journalier (LightGBM)
+  model.py             classe Model : modèles horaires empilés dans un mélange de modèles journaliers
+  neural.py            réseau horaire (PyTorch, processus séparé)
+  direct.py            réseau journalier direct (PyTorch, processus séparé)
   features.py          lecture des données et construction des variables
   requirements.txt     versions exactes
 run.py                 script du kit, utilisé par les organisateurs pour relancer le code
@@ -52,11 +55,14 @@ Le fichier produit par `run.py` a les colonnes `station_id,date,dh` ; Kaggle att
 
 ## Modèle
 
-Trois contributions, chacune désactivable par un paramètre booléen de `Model` :
+Version actuelle : **v4** (validation 2,361 h sur 2021–2025, score public 2,432 h, entraînement 27 min sur T4).
+Chaque élément est désactivable par un paramètre booléen de `Model` :
 
-- `hourly_features` : variables journalières calculées à partir des données horaires ;
 - `hourly_stacking` : modèle de l'humectation heure par heure, empilé dans le modèle journalier ;
-- `label_cleaning` : périodes de capteur défaillant écartées de l'entraînement.
+- `neural_hourly` : réseau de neurones horaire, empilé avec les arbres (`src/neural.py`) ;
+- `direct_gru` et `distribution_model` : deux autres modèles du jour, moyennés avec le premier (`src/direct.py`) ;
+- `label_cleaning` : périodes de capteur défaillant écartées de l'entraînement ;
+- `physical_features`, `hourly_features`, `recent_weighting` : variables physiques, agrégats horaires, poids des années.
 
 ```bash
 .venv/bin/python scripts/cv.py                                   # validation croisée, modèle complet

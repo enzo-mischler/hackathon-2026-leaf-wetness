@@ -1,24 +1,29 @@
 {
- "ablation": [
+ "versions": [
   [
    "Baseline of the code kit",
-   3.465
+   3.4655,
+   3.0593
   ],
   [
-   "No contribution",
-   3.23
+   "v1: tree hourly model",
+   2.942,
+   2.469
   ],
   [
-   "Daily model + cleaning",
-   3.072
+   "v2: + neural hourly model",
+   2.884,
+   2.414
   ],
   [
-   "+ tree hourly model",
-   2.942
+   "v3: + physics, recent years",
+   2.922,
+   2.381
   ],
   [
-   "+ neural hourly model (complete)",
-   2.884
+   "v4: + blend (final)",
+   2.911,
+   2.361
   ]
  ],
  "missing": []

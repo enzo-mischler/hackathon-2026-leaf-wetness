@@ -40,17 +40,17 @@ fig.legend(*ax[0].get_legend_handles_labels(), loc="lower center", ncol=3, frame
 fig.tight_layout(rect=(0, .09, 1, 1)); fig.savefig(f"{HERE}/journees.pdf"); plt.close(fig)
 
 # 2. les versions par période
-runs = [("v1", "cv_full"), ("v2", "cv_v2"), ("v3 sans pondération", "cv_v3_no_weighting"), ("v3", "cv_v3")]
+runs = [("v1", "cv_full"), ("v2", "cv_v2"), ("v3 sans pondération", "cv_v3_no_weighting"), ("v3", "cv_v3"), ("v4", "cv_v4")]
 res = {}
 for n, f in runs:
     o = pd.read_csv(f"{S}/{f}.csv", dtype={"station_id": str}); o = o[~o.station_id.str.startswith("97")]; y = o.date.str[:4].astype(int)
     res[n] = [o[k].groupby("station_id").err.mean().mean() for k in (y > 0, y <= 2018, y >= 2021)]
     print(n, np.round(res[n], 3))
-fig, ax = plt.subplots(1, 3, figsize=(6.9, 1.75), sharey=True)
+fig, ax = plt.subplots(1, 3, figsize=(6.9, 2.05), sharey=True)
 for j, (a, t) in enumerate(zip(ax, ("Toutes les années", "2015–2018 (capteurs peu fiables)", "2021–2025 (proches du test)"))):
     v = [res[n][j] for n, _ in runs]; best = int(np.argmin(v))
-    a.barh(range(4), v, height=.62, color=[BLUE if i == best else "#b9cfe8" for i in range(4)])
+    a.barh(range(len(v)), v, height=.62, color=[BLUE if i == best else "#b9cfe8" for i in range(len(v))])
     for i, x in enumerate(v): a.text(x + .05, i, f"{x:.2f}".replace(".", ","), va="center", fontsize=8, color=INK, fontweight="bold" if i == best else "normal")
     a.set_title(t, fontsize=8, color=INK); a.set_xlim(0, 4.3); a.set_xlabel("MAE (h/jour)"); a.tick_params(axis="y", length=0)
-ax[0].set_yticks(range(4), [n for n, _ in runs]); ax[0].invert_yaxis()
+ax[0].set_yticks(range(len(runs)), [n for n, _ in runs]); ax[0].invert_yaxis()
 fig.tight_layout(); fig.savefig(f"{HERE}/versions.pdf")

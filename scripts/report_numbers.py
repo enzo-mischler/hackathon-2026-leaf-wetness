@@ -1,6 +1,6 @@
 """Collect the numbers of the report from the cross-validation outputs.
 
-Reads submissions/logs/*.log (written by scripts/cv.py and run.py) and submissions/cv_full.csv,
+Reads submissions/logs/*.log (written by scripts/cv.py and run.py) and submissions/cv_*.csv,
 writes docs/report/numbers.tex (LaTeX macros) and docs/report/results.json (for make_figures.py).
 
 Usage
@@ -22,9 +22,9 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 from model import _station_folds  # noqa: E402
 
 LOGS = os.path.join(ROOT, "submissions", "logs")
-# Full: complete model (cv_v2). NoNeural: the same without the neural hourly model (cv_full).
-# The three other ablations were run without the neural model: they are compared with NoNeural.
-RUNS = {"Full": "cv_v2", "NoNeural": "cv_full", "None": "cv_none", "NoStacking": "cv_no_stacking",
+# Full: final model (cv_v4). Vtwo: two hourly models stacked (cv_v2). NoNeural: the same without the
+# neural hourly model (cv_full, v1). The other ablations were run on v1: they are compared with NoNeural.
+RUNS = {"Full": "cv_v4", "Vtwo": "cv_v2", "NoNeural": "cv_full", "None": "cv_none", "NoStacking": "cv_no_stacking",
         "NoCleaning": "cv_no_cleaning", "NoFeatures": "cv_no_hourly_features"}
 
 
@@ -55,14 +55,30 @@ def kit_baseline():
         c[f == i] = np.median(y[f != i])
     main = ~d.station_id.str.startswith("97").values
     sid = d.station_id.values[main]
-    per = lambda e: pd.Series(e[main]).groupby(sid).mean().mean()  # noqa: E731
+    recent = pd.to_datetime(d.date_j).dt.year.values[main] >= 2021
+
+    def per(e):
+        e = pd.Series(e[main])
+        return e.groupby(sid).mean().mean(), e[recent].groupby(sid[recent]).mean().mean()
+
     rule = np.clip(d.u9.fillna(0).values, 0, 24)        # hours with relative humidity >= 90 %
     return per(np.abs(p - y)), per(np.abs(c - y)), per(np.abs(rule - y)), len(d)
 
 
+def by_period(name):
+    """MAE (mean of the mainland stations) on all the years and on 2021-2025, from the CSV of a run."""
+    o = pd.read_csv(os.path.join(ROOT, "submissions", name + ".csv"), dtype={"station_id": str})
+    o = o[~o.station_id.str.startswith("97")]
+    recent = o[o.date.str[:4].astype(int) >= 2021]
+    return tuple(round(x.groupby("station_id").err.mean().mean(), 3) for x in (o, recent))
+
+
 def main():
-    kit, const, rule, n_days = kit_baseline()
-    macros = {"maeKit": f"{kit:.2f}", "maeMedian": f"{const:.2f}", "maeRule": f"{rule:.2f}"}
+    kits, consts, rules, n_days = kit_baseline()
+    kit, const, rule = kits[0], consts[0], rules[0]
+    macros = {"maeKit": f"{kit:.2f}", "maeMedian": f"{const:.2f}", "maeRule": f"{rule:.2f}",
+              "maeKitRecent": f"{kits[1]:.2f}", "maeMedianRecent": f"{consts[1]:.2f}",
+              "maeRuleRecent": f"{rules[1]:.2f}", "maeFullRecent": f"{by_period(RUNS['Full'])[1]:.2f}"}
     scores, missing = {}, []
     for key, name in RUNS.items():
         r = mainland_mae(read_log(name))
@@ -79,10 +95,10 @@ def main():
     macros["maeFullAll"] = m.group(1)[:4] if m else "--"
     disc = [int(x) for x in re.findall(r"(\d+) training days discarded", full_log)]
     macros["discardedPct"] = f"{100 * sum(disc) / (n_days * (len(disc) - 1)):.0f}" if len(disc) > 1 else "--"
-    m = re.search(r"fit : (\d+) s", read_log("final_fit_v2"))
+    m = re.search(r"fit : (\d+) s", read_log("final_fit_v4"))
     macros["fitMinutes"] = f"{int(m.group(1)) / 60:.0f}" if m else "--"
     if not m:
-        missing.append("final_fit_v2")
+        missing.append("final_fit_v4")
 
     oof_path = os.path.join(ROOT, "submissions", RUNS["Full"] + ".csv")
     if os.path.exists(oof_path) and full:
@@ -93,8 +109,8 @@ def main():
     else:
         macros["zeroDaysPct"], macros["zeroErrPct"] = "--", "--"
 
-    ok = "NoNeural" in scores and "Full" in scores
-    macros["diffNoNeural"] = f"{scores['NoNeural'] - scores['Full']:+.2f}" if ok else ""
+    ok = "NoNeural" in scores and "Vtwo" in scores
+    macros["diffNoNeural"] = f"{scores['NoNeural'] - scores['Vtwo']:+.2f}" if ok else ""
     for key in ("NoStacking", "NoFeatures", "NoCleaning", "None"):
         ok = key in scores and "NoNeural" in scores
         macros["diff" + key] = f"{scores[key] - scores['NoNeural']:+.2f}" if ok else ""
@@ -112,10 +128,11 @@ def main():
         f.write("% Written by scripts/report_numbers.py from the cross-validation logs. Do not edit by hand.\n")
         for k, v in macros.items():
             f.write(f"\\newcommand{{\\{k}}}{{{v}}}\n")
-    labels = [("None", "No contribution"), ("NoStacking", "Daily model + cleaning"),
-              ("NoNeural", "+ tree hourly model"), ("Full", "+ neural hourly model (complete)")]
-    abl = [["Baseline of the code kit", round(kit, 3)]] + [[lab, scores[k]] for k, lab in labels if k in scores]
-    json.dump({"ablation": abl, "missing": missing}, open(os.path.join(out, "results.json"), "w"), indent=1)
+    versions = [["Baseline of the code kit", *(round(float(x), 4) for x in kits)]]
+    for lab, name in (("v1: tree hourly model", "cv_full"), ("v2: + neural hourly model", "cv_v2"),
+                      ("v3: + physics, recent years", "cv_v3"), ("v4: + blend (final)", "cv_v4")):
+        versions.append([lab, *by_period(name)])
+    json.dump({"versions": versions, "missing": missing}, open(os.path.join(out, "results.json"), "w"), indent=1)
     print(open(os.path.join(out, "numbers.tex")).read())
 
 

@@ -2,10 +2,10 @@
 
 Usage
 -----
-    python scripts/make_figures.py --oof submissions/cv_full.csv --results docs/report/results.json
+    python scripts/make_figures.py --oof submissions/cv_v4.csv --results docs/report/results.json
 
 --oof      out-of-fold predictions written by scripts/cv.py (station_id, date, dh, truth, err)
---results  JSON {"ablation": [[label, mae], ...]} : mean MAE over the mainland stations
+--results  JSON {"versions": [[label, mae, mae 2021-2025], ...]} : mean MAE over the mainland stations
 """
 import argparse
 import json
@@ -66,19 +66,24 @@ def fig_sensor(oof, out, station="56144001", name="Naizin (56)"):
     plt.close(fig)
 
 
-def fig_ablation(results, out):
-    rows = results["ablation"]
-    labels, vals = [r[0] for r in rows], [r[1] for r in rows]
-    fig, ax = plt.subplots(figsize=(3.3, 0.36 * len(rows) + 0.7))
+def fig_versions(results, out):
+    """Each version on two periods: all the years, and the years close to the test years."""
+    rows = results["versions"]
+    fig, ax = plt.subplots(figsize=(3.3, 2.2))
     y = np.arange(len(rows))[::-1]
-    ax.barh(y, vals, height=0.62, color=[BLUE if i == len(rows) - 1 else "#9dc8f7" for i in range(len(rows))])
-    for yi, v in zip(y, vals):
-        ax.text(v + 0.04, yi, f"{v:.2f}", va="center", color=INK)
-    ax.set_yticks(y, labels)
+    for yi, (_, every, recent) in zip(y, rows):
+        ax.plot([recent, every], [yi, yi], color=GRID, lw=2.5, zorder=1)
+        ax.text(recent - 0.06, yi, f"{recent:.2f}", ha="right", va="center", color=BLUE)
+        ax.text(every + 0.06, yi, f"{every:.2f}", ha="left", va="center", color=INK2)
+    ax.scatter([r[2] for r in rows], y, s=26, color=BLUE, zorder=3, label="2021-2025")
+    ax.scatter([r[1] for r in rows], y, s=24, facecolor="white", edgecolor=INK2, zorder=3, label="All years")
+    ax.set_yticks(y, [r[0] for r in rows])
     ax.tick_params(axis="y", colors=INK)
-    ax.set_xlim(0, max(vals) * 1.14)
-    ax.set_xlabel("Cross-validated MAE on unseen mainland stations (h)")
+    ax.set_xlim(2.1, 3.8)
+    ax.set_ylim(-0.5, len(rows) - 0.5)
+    ax.set_xlabel("MAE on unseen mainland stations (h)")
     ax.grid(axis="y", visible=False)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, fontsize=7, handletextpad=0.2)
     fig.savefig(out)
     plt.close(fig)
 
@@ -118,7 +123,7 @@ def fig_scatter(oof, out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--oof", default="submissions/cv_v2.csv")
+    ap.add_argument("--oof", default="submissions/cv_v4.csv")
     ap.add_argument("--results", default="docs/report/results.json")
     ap.add_argument("--out", default="docs/report/figures")
     a = ap.parse_args()
@@ -127,7 +132,7 @@ def main():
     results = json.load(open(a.results))
     fig_target(oof, os.path.join(a.out, "target.pdf"))
     fig_sensor(oof, os.path.join(a.out, "sensor.pdf"))
-    fig_ablation(results, os.path.join(a.out, "ablation.pdf"))
+    fig_versions(results, os.path.join(a.out, "versions.pdf"))
     fig_stations(oof, os.path.join(a.out, "stations.pdf"))
     fig_scatter(oof, os.path.join(a.out, "scatter.pdf"))
 
