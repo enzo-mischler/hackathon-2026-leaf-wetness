@@ -38,6 +38,8 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
     fold_average                     levels ("hourly", "neural", "daily") whose prediction is the
                                      average of the fold models and of the complete model
     use_location                     False: latitude, longitude and altitude removed
+    sea_distance                     distance to the sea added to the daily table (the sensors miss more
+                                     rain inland, in winter)
     station_weights                  {station_id: weight}, multiplies the weight of the training days
     daily_params                     replaces some parameters of the main daily model
     monotone                         monotone constraints in the main daily model
@@ -145,7 +147,8 @@ class Model:
                  n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1,
                  zero_threshold=None, full_threshold=None, snap_low=None, snap_high=None, blend="mean",
                  fold_average=(), use_location=True, station_weights=None, daily_params=None, monotone=False,
-                 hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0):
+                 hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0,
+                 sea_distance=False):
         self.hourly_features = hourly_features      # daily aggregates of the hourly files
         self.hourly_stacking = hourly_stacking      # contribution 1
         self.neural_hourly = neural_hourly          # contribution 2
@@ -169,7 +172,7 @@ class Model:
         self.station_weights, self.daily_params = station_weights, dict(daily_params or {})
         self.monotone, self.poisson_features = monotone, poisson_features
         self.hourly_seeds, self.neural_seeds = hourly_seeds, neural_seeds
-        self.neural_daily_loss = neural_daily_loss
+        self.neural_daily_loss, self.sea_distance = neural_daily_loss, sea_distance
         self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
@@ -248,9 +251,11 @@ class Model:
             d = d.merge(neural.daily_outputs(keys, q), on=["station_id", "date"], how="left")
             for f in ("X.npy", "Y.npy", "fold.npy", "oof.npy"):
                 os.remove(os.path.join(self.neural_dir_, f))
-        return self._add_poisson(d), folds
+        return self._add_options(d), folds
 
-    def _add_poisson(self, d):
+    def _add_options(self, d):
+        if self.sea_distance:
+            d = d.assign(sea=F.sea_distance(d.latitude, d.longitude))
         if not self.poisson_features:
             return d
         new = [_poisson_quantiles(d[[f"{c}_h{j:02d}" for j in range(1, 25)]], c) for c in "pq" if f"{c}_h01" in d]
@@ -347,7 +352,7 @@ class Model:
             d = d.merge(neural.daily_outputs(keys, q), on=["station_id", "date"], how="left")
             for f in ("X.npy", "pred.npy"):
                 os.remove(os.path.join(self.neural_dir_, f))
-        d = self._add_poisson(d)
+        d = self._add_options(d)
         for c in self.daily_cols_:
             if c not in d:
                 d[c] = np.nan

@@ -325,6 +325,23 @@ def daily_table(daily, stations, hourly_feats=None):
     return d
 
 
+# approximate points of the coast of mainland France (latitude, longitude), every 30 to 60 km
+COAST = [(51.05, 2.37), (50.73, 1.6), (50.2, 1.55), (49.93, 1.08), (49.76, 0.36), (49.5, 0.1), (49.35, -0.4), (49.37, -1.1), (49.65, -1.6),
+         (49.2, -1.6), (48.83, -1.6), (48.65, -2.0), (48.55, -2.7), (48.83, -3.2), (48.72, -4), (48.6, -4.6), (48.35, -4.7), (48.1, -4.4),
+         (47.86, -4.15), (47.8, -3.8), (47.7, -3.35), (47.55, -2.9), (47.28, -2.4), (47.1, -2.1), (46.7, -1.95), (46.45, -1.7), (46.15, -1.2),
+         (45.8, -1.2), (45.5, -1.15), (45, -1.2), (44.65, -1.25), (44.2, -1.3), (43.7, -1.43), (43.4, -1.67), (42.5, 3.1), (42.75, 3.04),
+         (43.0, 3.06), (43.18, 3.2), (43.31, 3.56), (43.4, 3.7), (43.5, 3.9), (43.53, 4.1), (43.45, 4.4), (43.35, 4.8), (43.3, 5.3),
+         (43.1, 5.9), (43.25, 6.6), (43.55, 7.0), (43.75, 7.4), (42.28, 9.56)]
+
+
+def sea_distance(lat, lon):
+    """Distance to the nearest point of COAST (km)."""
+    la, lo = np.radians(np.asarray(lat, float))[:, None], np.radians(np.asarray(lon, float))[:, None]
+    a, o = np.radians(np.array(COAST)).T
+    h = np.sin((la - a) / 2) ** 2 + np.cos(la) * np.cos(a) * np.sin((lo - o) / 2) ** 2
+    return (12742 * np.arcsin(np.sqrt(h))).min(1).astype(np.float32)
+
+
 NOT_FEATURES = ("station_id", "date", "date_j", "dh", "name")
 
 

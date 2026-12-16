@@ -124,6 +124,8 @@ VARIANTS = {
     "B4_path10": ({"daily_params": {"path_smooth": 10}}, "main"),
     "B5_huber": ({"daily_params": {"objective": "huber", "alpha": 1.0}}, "main"),
     "B5_mono": ({"daily_params": {"objective": "huber", "alpha": 1.0}, "monotone": True}, "main"),
+    "B6_sea": ({"sea_distance": True}, "trees"),
+    "B6_sea_only": ({"sea_distance": True, "use_location": False}, "trees"),
     "C2": ({"poisson_features": True}, "trees"),
     "C1_neural3": ({}, "trees", "", dict(qs=[(0, 0), (1, 0), (2, 0)])),
     "C1_lgb2": ({}, "trees", "", dict(ps=[0, 1])),
@@ -153,7 +155,7 @@ def run(names):
                 tot = pd.Series(w * ref["keep"]).groupby(c.values).sum()
                 w = w * c.map(tot.mean() / tot).fillna(1.0).values
             m = M.Model(n_jobs=N_JOBS, distribution_model=(what == "trees"), direct_gru=False, **params)
-            d, e = m._add_poisson(d), m._add_poisson(e)
+            d, e = m._add_options(d), m._add_options(e)
             m.daily_cols_ = m._daily_features(d)
             if what == "predict":
                 m.daily_cols_, m.daily_models_, m.daily_fold_models_ = ref["cols"], ref["main"], []
