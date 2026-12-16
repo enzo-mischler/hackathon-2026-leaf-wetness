@@ -62,6 +62,28 @@ Les variantes rejetées seules se complètent. Choisi parmi 31 combinaisons : à
 | capteur dans arbres et réseau + capteur avec heures nettoyées | 2.319 | −0.0346 ± 0.0075 (28/35) | 2.892 | −0.0150 ± 0.0064 |
 | les cinq versions | 2.326 | −0.0282 ± 0.0059 (30/35) | 2.891 | −0.0161 ± 0.0046 |
 
+## Modèles du jour : contexte de la station (découpage 1, seuils des deux côtés)
+
+Effets contre la référence de la première ligne (`daily_context.py`). Contre la v4 avec seuils, la v6 gagne
+0,0425 ± 0,0100 h (28/35) sur 2021–2025 et 0,0330 ± 0,0080 h toutes années. Contrôle sur le découpage 2 en cours.
+
+| Version | 2021–2025 | Effet | Toutes années | Effet |
+|---|---|---|---|---|
+| Référence : capteur simulé dans les arbres et le réseau horaires | 2.329 | – | 2.899 | – |
+| Jours voisins (`next`) | 2.326 | −0.0039 ± 0.0016 (24/35) | 2.893 | −0.0068 ± 0.0029 |
+| Niveau du capteur d'humidité (`hum`) | 2.323 | −0.0068 ± 0.0043 (23/35) | 2.888 | −0.0114 ± 0.0040 |
+| Second jeu de prédictions horaires (`stack`) | 2.320 | −0.0098 ± 0.0040 (24/35) | 2.890 | −0.0089 ± 0.0037 |
+| **Les trois (`all`), option `station_context`, v6** | **2.311** | **−0.0182 ± 0.0056 (25/35)** | **2.874** | **−0.0254 ± 0.0048** |
+| Années avant 2019 retirées (`w0`) | 2.333 | +0.0034 ± 0.0031 | 2.921 | +0.0220 ± 0.0037 |
+| Années avant 2019 à 0,1 (`w10`) | 2.330 | +0.0010 ± 0.0019 | 2.910 | +0.0109 ± 0.0020 |
+| Poids plein depuis 2021 (`r2021`) | 2.329 | −0.0001 ± 0.0042 | 2.890 | −0.0091 ± 0.0031 |
+| `all` + sorties du capteur simulé par jour | 2.314 | −0.0154 ± 0.0055 | 2.875 | −0.0243 ± 0.0051 |
+| `all` + heures autour du jour | 2.314 | −0.0159 ± 0.0060 | 2.875 | −0.0247 ± 0.0053 |
+| `all` + état des autres instruments | 2.313 | −0.0161 ± 0.0069 | 2.867 | −0.0325 ± 0.0059 |
+| `all` + ces trois groupes | 2.315 | −0.0143 ± 0.0075 | 2.868 | −0.0314 ± 0.0063 |
+| `all`, poids plein depuis 2021 | 2.312 | −0.0179 ± 0.0083 | 2.867 | −0.0329 ± 0.0063 |
+| `all`, apprentissage plus lent, arbres plus petits, ou moins de variables par arbre | 2.312 à 2.313 | −0.0163 à −0.0170 | 2.875 à 2.876 | −0.0232 à −0.0245 |
+
 ## Capteur résistif simulé : banc allégé
 
 Arbres horaires réduits (35 % des heures depuis 2018), erreur sur la somme des 24 heures, station évaluée exclue.
