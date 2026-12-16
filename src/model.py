@@ -43,6 +43,8 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
     sensor_features                  distance to the sea and rain event in the hourly tree model
     simulated_sensor                 output of a simulated resistive sensor in the hourly tree model
     calibrated_sensor                a second simulated sensor, its constants chosen on the training stations
+    hourly_cleaning                  "trees" or "all": the hourly trees (and the hourly network) are trained a
+                                     second time without the days discarded by the label cleaning
     simulated_networks               the two networks also read the simulated sensor
     station_weights                  {station_id: weight}, multiplies the weight of the training days
     daily_params                     replaces some parameters of the main daily model
@@ -153,7 +155,7 @@ class Model:
                  fold_average=(), use_location=True, station_weights=None, daily_params=None, monotone=False,
                  hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0,
                  sea_distance=False, sensor_features=False, simulated_sensor=False, simulated_networks=False,
-                 calibrated_sensor=False):
+                 calibrated_sensor=False, hourly_cleaning=None):
         self.hourly_features = hourly_features      # daily aggregates of the hourly files
         self.hourly_stacking = hourly_stacking      # contribution 1
         self.neural_hourly = neural_hourly          # contribution 2
@@ -180,6 +182,7 @@ class Model:
         self.neural_daily_loss, self.sea_distance = neural_daily_loss, sea_distance
         self.sensor_features, self.simulated_sensor = sensor_features, simulated_sensor
         self.simulated_networks, self.calibrated_sensor = simulated_networks, calibrated_sensor
+        self.hourly_cleaning = hourly_cleaning
         self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
@@ -224,14 +227,23 @@ class Model:
         if self.calibrated_sensor:
             self.sensor_setting_ = F.calibrate_sensor(ht, self.stations_)
             ht = F.calibrated_sensor(ht, self.stations_, self.sensor_setting_)
-        d, folds = self._fit_hourly(d, ht)
+        d0 = d
+        d, folds = self._fit_hourly(d0, ht)
         y, w, keep = self._fit_cleaning(d, folds)
+        if self.hourly_cleaning and self.label_cleaning and self.hourly_stacking:
+            # the days discarded become hours without a label; the validation folds do not change
+            bad = d.loc[~keep, ["station_id", "date"]].assign(bad=1.0)
+            bad = ht[["station_id", "date"]].merge(bad, on=["station_id", "date"], how="left").bad.notna().values
+            clean = ht.assign(h=np.where(bad, np.nan, ht.h.values))
+            network = [] if self.hourly_cleaning == "all" else [c for c in d if c.startswith("q_")]
+            previous = d[["station_id", "date"] + network]
+            d, folds = self._fit_hourly(d0, clean, network=self.hourly_cleaning == "all", previous=previous)
         self._fit_trees(d, y, w, keep, folds)
         if self.direct_gru:
             self._fit_direct(ht, d, y, w, keep)
         return self
 
-    def _fit_hourly(self, d, ht):
+    def _fit_hourly(self, d, ht, network=True, previous=None):
         """Hourly models. Returns the daily table with their out-of-fold predictions, and the folds."""
         d = d[d.dh.notna()].reset_index(drop=True)
         k = min(self.n_folds, d.station_id.nunique())   # never an empty fold, even on a tiny dataset
@@ -257,7 +269,9 @@ class Model:
                                    for s in range(self.hourly_seeds)]
             d = d.merge(_hourly_outputs(ht, p), on=["station_id", "date"], how="left")
 
-        if self.neural_hourly:
+        if not network:            # second pass: predictions of the network of the first pass
+            d = d.merge(previous, on=["station_id", "date"], how="left")
+        elif self.neural_hourly:
             # same principle with the neural network, trained in a separate process
             self.neural_dir_ = tempfile.mkdtemp(prefix="leafwet_neural_")
             Xn, Yn, keys = neural.build_windows(self._network_table(ht))
