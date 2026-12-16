@@ -39,6 +39,49 @@ def context(d):
     return d.merge(pd.concat(out), on=K, how="left")
 
 
+def context2(d, h):
+    """Simulated sensor of the day, state of the other instruments, hours on each side of the day."""
+    g = h.groupby(K, sort=False)
+    x = g.agg(sd_film=("sim_film", "sum"), sd_film_max=("sim_film", "max"), sd_ion=("sim_ion", "mean"),
+              sd_ion_min=("sim_ion", "min"), sd_current=("sim_current", "sum"), sd_current_max=("sim_current", "max")).reset_index()
+    for c in ("sim_current", "sim_film"):
+        for t in (.02, .1, .3):
+            x[f"sd_{c}_{t}"] = h[c].gt(t).groupby([h.station_id, h.date], sort=False).sum().values
+    e = d[K].merge(x, on=K, how="left")
+    out = []
+    side = [f"{a}_h{j:02d}" for a in "pq" for j in (1, 2, 3, 4, 21, 22, 23, 24)]
+    for sid, i in d.groupby("station_id", sort=False).groups.items():
+        s = pd.concat([d.loc[i, side + ["p_sum", "q_sum", "u9", "u8", "vx", "rg", "dtr", "hdpd_night_mean", "hrr_hours", "tm"]], e.loc[i, ["sd_current", "sd_ion"]]], axis=1)
+        s.index = d.loc[i, "date"]
+        cal = pd.date_range(s.index.min(), s.index.max(), freq="D")
+        s, f = s.reindex(cal), {}
+        for a in "pq":
+            for j in (21, 22, 23, 24):
+                f[f"c2_{a}_prev{j}"] = s[f"{a}_h{j:02d}"].shift(1)
+            for j in (1, 2, 3, 4):
+                f[f"c2_{a}_next{j}"] = s[f"{a}_h{j:02d}"].shift(-1)
+        for c in ("p_sum", "q_sum", "sd_current"):
+            f[f"c2_{c}_m7"] = s[c].rolling(7, center=True, min_periods=3).mean()
+            f[f"c2_{c}_m365"] = s[c].rolling(365, center=True, min_periods=60).mean()
+            f[f"c2_{c}_lag2"], f[f"c2_{c}_lead2"] = s[c].shift(2), s[c].shift(-2)
+        for c in ("u9", "u8", "vx", "rg", "dtr", "hdpd_night_mean", "hrr_hours", "tm", "sd_ion"):
+            f[f"st_{c}"] = s[c].rolling(365, center=True, min_periods=60).mean()
+        out.append(pd.DataFrame(f).loc[d.loc[i, "date"].values].assign(_i=i).set_index("_i"))
+    return pd.concat([e.drop(columns=K), pd.concat(out).sort_index()], axis=1)
+
+
+def frames2():
+    if not os.path.exists(B.path(4, "ctx2.pkl")):
+        sys.argv.append("sim")
+        for i, dtr, htr, dte, hte in B.tables():
+            d, e = pickle.load(open(B.path(i, "ctx.pkl"), "rb"))
+            pickle.dump([context2(d, htr), context2(e, hte)], open(B.path(i, "ctx2.pkl"), "wb")); print("tables 2", i, flush=True)
+        sys.argv.pop()
+    for i, d, e, ref in frames():
+        a, b = pickle.load(open(B.path(i, "ctx2.pkl"), "rb"))
+        yield i, pd.concat([d, a], axis=1), pd.concat([e, b], axis=1), ref
+
+
 def frames():
     """Daily tables of each fold, saved once (the hourly tables need a lot of memory)."""
     if not os.path.exists(B.path(4, "ctx.pkl")):
@@ -62,16 +105,23 @@ def frames():
 VARIANTS = {"base": ((), .25, 2019), "next": (("cx_",), .25, 2019), "hum": (("hx_",), .25, 2019),
             "stack": (("alt_",), .25, 2019), "all": (("cx_", "hx_", "alt_"), .25, 2019),
             "w0": ((), 0., 2019), "w10": ((), .1, 2019), "r2021": ((), .25, 2021), "r2021_w10": ((), .1, 2021)}
+ALL = ("cx_", "hx_", "alt_")
+VARIANTS.update({"all_sim": (ALL + ("sd_",), .25, 2019), "all_side": (ALL + ("c2_",), .25, 2019),
+                 "all_state": (ALL + ("st_",), .25, 2019), "all2": (ALL + ("sd_", "c2_", "st_"), .25, 2019),
+                 "all_r2021": (ALL, .25, 2021),
+                 "all_slow": (ALL, .25, 2019, dict(learning_rate=.025, n_estimators=1600)),
+                 "all_small": (ALL, .25, 2019, dict(num_leaves=31, n_estimators=1200)),
+                 "all_col": (ALL, .25, 2019, dict(colsample_bytree=.15, n_estimators=1000))})
 
 if __name__ == "__main__":
     out = {n: [] for n in sys.argv[1:]}
-    for i, d, e, ref in frames():
+    for i, d, e, ref in (frames2 if any(len(VARIANTS[n][0]) > 1 for n in out) else frames)():
         yr = d.date.dt.year.values
         for n in out:
             t = time.time()
-            extra, old, since = VARIANTS[n]
+            extra, old, since, *more = VARIANTS[n]
             cols = [c for c in d if c in ref["cols"] or (extra and c.startswith(extra))]
-            m = M.Model(n_jobs=B.N_JOBS); m.daily_cols_ = cols
+            m = M.Model(n_jobs=B.N_JOBS, daily_params=more[0] if more else None); m.daily_cols_ = cols
             w = np.where(yr >= since, 1., old)
             m._fit_trees(d, d.dh.values, w, ref["keep"] & (w > 0), np.zeros(len(d), int))
             X = e[cols]

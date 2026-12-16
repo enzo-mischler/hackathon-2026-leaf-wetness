@@ -469,3 +469,32 @@ NOT_FEATURES = ("station_id", "date", "date_j", "dh", "name")
 
 def daily_feature_names(table):
     return [c for c in table.columns if c not in NOT_FEATURES]
+
+
+def station_context(d):
+    """State of the station around each day, from the inputs and the hourly predictions only.
+
+    cx_: predicted wet hours of the neighbouring days, and gap between the day and its month;
+    hx_: level reached by the humidity sensor of the station over a year (each sensor has its own
+    ceiling), and gap between the day and that ceiling.
+    """
+    keys, out = ["station_id", "date"], []
+    near = ["p_sum", "q_sum", "p_n50", "q_night"]
+    for sid, g in d.groupby("station_id", sort=False):
+        s = g.set_index("date")
+        cal = pd.date_range(s.index.min(), s.index.max(), freq="D")
+        s = s[near + ["hu_ge90", "um", "ux", "un", "rr", "hdpd_min"]].reindex(cal)
+        f = {}
+        for c in near:
+            f[f"cx_{c}_lag1"], f[f"cx_{c}_lead1"] = s[c].shift(1), s[c].shift(-1)
+        for c in ("p_sum", "q_sum", "hu_ge90", "um"):
+            m = s[c].rolling(31, center=True, min_periods=10).mean()
+            f[f"cx_{c}_m31"], f[f"cx_{c}_d31"] = m, s[c] - m
+        y = s.rolling(365, center=True, min_periods=60)
+        f["hx_ux95"], f["hx_ux50"], f["hx_un05"] = y.ux.quantile(.95), y.ux.quantile(.5), y.un.quantile(.05)
+        f["hx_um50"], f["hx_dpd05"] = y.um.quantile(.5), y.hdpd_min.quantile(.05)
+        f["hx_um_rel"], f["hx_ux_rel"] = s.um - f["hx_ux95"], s.ux - f["hx_ux95"]
+        f["hx_rain"] = s.ux.where(s.rr > 5).rolling(365, center=True, min_periods=8).median()      # on rainy days
+        f = pd.DataFrame(f)[s.index.isin(g.date)]
+        out.append(f.assign(station_id=sid).rename_axis("date").reset_index())
+    return d.merge(pd.concat(out), on=keys, how="left")

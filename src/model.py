@@ -52,6 +52,10 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
     hourly_seeds, neural_seeds       number of trainings averaged for each hourly model
     poisson_features                 quartiles of the duration, from the Poisson binomial law of the
                                      24 hourly predictions
+    station_context                  the daily models also read the neighbouring days, the level of the humidity
+                                     sensor of the station (features.station_context), and a second set of
+                                     hourly predictions (trees trained without the discarded days, network
+                                     that reads the simulated sensor); needs simulated_sensor
     neural_daily_loss                weight of the error on the daily sum in the loss of neural.py
 """
 import os
@@ -155,7 +159,7 @@ class Model:
                  fold_average=(), use_location=True, station_weights=None, daily_params=None, monotone=False,
                  hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0,
                  sea_distance=False, sensor_features=False, simulated_sensor=False, simulated_networks=False,
-                 calibrated_sensor=False, hourly_cleaning=None):
+                 calibrated_sensor=False, hourly_cleaning=None, station_context=False):
         self.hourly_features = hourly_features      # daily aggregates of the hourly files
         self.hourly_stacking = hourly_stacking      # contribution 1
         self.neural_hourly = neural_hourly          # contribution 2
@@ -182,7 +186,7 @@ class Model:
         self.neural_daily_loss, self.sea_distance = neural_daily_loss, sea_distance
         self.sensor_features, self.simulated_sensor = sensor_features, simulated_sensor
         self.simulated_networks, self.calibrated_sensor = simulated_networks, calibrated_sensor
-        self.hourly_cleaning = hourly_cleaning
+        self.hourly_cleaning, self.station_context = hourly_cleaning, station_context
         self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
@@ -230,11 +234,12 @@ class Model:
         d0 = d
         d, folds = self._fit_hourly(d0, ht)
         y, w, keep = self._fit_cleaning(d, folds)
-        if self.hourly_cleaning and self.label_cleaning and self.hourly_stacking:
+        if self.station_context:
+            d = self._fit_context(d0, d, ht, keep, folds)
+            self.daily_cols_ = self._daily_features(d)
+        elif self.hourly_cleaning and self.label_cleaning and self.hourly_stacking:
             # the days discarded become hours without a label; the validation folds do not change
-            bad = d.loc[~keep, ["station_id", "date"]].assign(bad=1.0)
-            bad = ht[["station_id", "date"]].merge(bad, on=["station_id", "date"], how="left").bad.notna().values
-            clean = ht.assign(h=np.where(bad, np.nan, ht.h.values))
+            clean = self._clean_hours(ht, d, keep)
             network = [] if self.hourly_cleaning == "all" else [c for c in d if c.startswith("q_")]
             previous = d[["station_id", "date"] + network]
             d, folds = self._fit_hourly(d0, clean, network=self.hourly_cleaning == "all", previous=previous)
@@ -242,6 +247,34 @@ class Model:
         if self.direct_gru:
             self._fit_direct(ht, d, y, w, keep)
         return self
+
+    @staticmethod
+    def _clean_hours(ht, d, keep):
+        """Hourly table where the discarded days have no label."""
+        bad = d.loc[~keep, ["station_id", "date"]].assign(bad=1.0)
+        bad = ht[["station_id", "date"]].merge(bad, on=["station_id", "date"], how="left").bad.notna().values
+        return ht.assign(h=np.where(bad, np.nan, ht.h.values))
+
+    @staticmethod
+    def _join_context(base, trees, network, second):
+        """Daily table with the first set of hourly predictions (trees, network), the second one
+        (prefix alt_) and the context of the station."""
+        k = ["station_id", "date"]
+        d = base.merge(trees, on=k, how="left").merge(network, on=k, how="left")
+        second = second.rename(columns={c: "alt_" + c for c in second if c not in k})
+        return F.station_context(d).merge(second, on=k, how="left")
+
+    def _fit_context(self, d0, d, ht, keep, folds):
+        """Second set of hourly models, then the daily table of station_context."""
+        k = ["station_id", "date"]
+        p, q = ([c for c in d if c.startswith(x)] for x in ("p_", "q_"))
+        first = self.hourly_models_, self.hourly_fold_models_
+        d2, _ = self._fit_hourly(d0, self._clean_hours(ht, d, keep), network=False, previous=d[k + q])
+        self.second_models_, (self.hourly_models_, self.hourly_fold_models_) = self.hourly_models_, first
+        plain = self.neural_dir_
+        network = self._fit_network(d, folds, ht)
+        self.neural_dir_, self.sensor_dir_ = plain, self.neural_dir_
+        return self._join_context(d.drop(columns=p + q), d[k + p], network, d2[k + p + q])
 
     def _fit_hourly(self, d, ht, network=True, previous=None):
         """Hourly models. Returns the daily table with their out-of-fold predictions, and the folds."""
@@ -273,21 +306,25 @@ class Model:
             d = d.merge(previous, on=["station_id", "date"], how="left")
         elif self.neural_hourly:
             # same principle with the neural network, trained in a separate process
-            self.neural_dir_ = tempfile.mkdtemp(prefix="leafwet_neural_")
-            Xn, Yn, keys = neural.build_windows(self._network_table(ht))
-            nfold = keys.station_id.map(pd.Series(folds, index=d.station_id.values).groupby(level=0).first())
-            np.save(os.path.join(self.neural_dir_, "X.npy"), Xn)
-            np.save(os.path.join(self.neural_dir_, "Y.npy"), Yn)
-            np.save(os.path.join(self.neural_dir_, "fold.npy"), nfold.fillna(-1).values.astype(int))
-            np.save(os.path.join(self.neural_dir_, "seed.npy"), np.array(self.seed))
-            np.save(os.path.join(self.neural_dir_, "conf.npy"), np.array([self.neural_seeds, self.neural_daily_loss]))
-            del Xn, Yn
-            neural.run_worker("train", self.neural_dir_)
-            q = np.load(os.path.join(self.neural_dir_, "oof.npy"))
-            d = d.merge(neural.daily_outputs(keys, q), on=["station_id", "date"], how="left")
-            for f in ("X.npy", "Y.npy", "fold.npy", "oof.npy"):
-                os.remove(os.path.join(self.neural_dir_, f))
+            d = d.merge(self._fit_network(d, folds, self._network_table(ht)), on=["station_id", "date"], how="left")
         return self._add_options(d), folds
+
+    def _fit_network(self, d, folds, ht):
+        """Trains the hourly network (neural_dir_). Returns its daily variables, out of fold."""
+        self.neural_dir_ = tempfile.mkdtemp(prefix="leafwet_neural_")
+        Xn, Yn, keys = neural.build_windows(ht)
+        nfold = keys.station_id.map(pd.Series(folds, index=d.station_id.values).groupby(level=0).first())
+        np.save(os.path.join(self.neural_dir_, "X.npy"), Xn)
+        np.save(os.path.join(self.neural_dir_, "Y.npy"), Yn)
+        np.save(os.path.join(self.neural_dir_, "fold.npy"), nfold.fillna(-1).values.astype(int))
+        np.save(os.path.join(self.neural_dir_, "seed.npy"), np.array(self.seed))
+        np.save(os.path.join(self.neural_dir_, "conf.npy"), np.array([self.neural_seeds, self.neural_daily_loss]))
+        del Xn, Yn
+        neural.run_worker("train", self.neural_dir_)
+        q = np.load(os.path.join(self.neural_dir_, "oof.npy"))
+        for f in ("X.npy", "Y.npy", "fold.npy", "oof.npy"):
+            os.remove(os.path.join(self.neural_dir_, f))
+        return neural.daily_outputs(keys, q)
 
     def _add_options(self, d):
         if self.sea_distance:
@@ -372,6 +409,20 @@ class Model:
     def predict(self, test_dir, external_dir=None):
         return self.predict_tables(*self._tables(test_dir))
 
+    def _predict_context(self, d, ht):
+        k = ["station_id", "date"]
+        p, q = ([c for c in d if c.startswith(x)] for x in ("p_", "q_"))
+        second = _hourly_outputs(ht, np.mean([m.predict(ht[self.hourly_cols_]) for m in self.second_models_], axis=0))
+        Xn, _, keys = neural.build_windows(ht)
+        np.save(os.path.join(self.sensor_dir_, "X.npy"), Xn)
+        del Xn
+        neural.run_worker("predict", self.sensor_dir_)
+        network = np.load(os.path.join(self.sensor_dir_, "pred.npy"))[:self.neural_seeds].mean(0)
+        for f in ("X.npy", "pred.npy"):
+            os.remove(os.path.join(self.sensor_dir_, f))
+        return self._join_context(d.drop(columns=p + q), d[k + p], neural.daily_outputs(keys, network),
+                                  second.merge(d[k + q], on=k, how="left"))
+
     def predict_tables(self, d, ht):
         d = d.reset_index(drop=True)
         if self.calibrated_sensor:
@@ -390,6 +441,8 @@ class Model:
             d = d.merge(neural.daily_outputs(keys, q), on=["station_id", "date"], how="left")
             for f in ("X.npy", "pred.npy"):
                 os.remove(os.path.join(self.neural_dir_, f))
+        if self.station_context:
+            d = self._predict_context(d, ht)
         d = self._add_options(d)
         for c in self.daily_cols_:
             if c not in d:
