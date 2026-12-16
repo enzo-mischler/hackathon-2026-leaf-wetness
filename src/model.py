@@ -28,6 +28,23 @@ metric, averaged over daily_seeds random seeds. The final prediction is a weight
 daily model and of the last two models (BLEND, weights rescaled when a model is disabled). With
 distribution_model=False, direct_gru=False and daily_seeds=1, the model is version 3.
 No external data are used. Nothing is learned from the test folder.
+
+Options under test (experiments/RESULTS.md), all off by default: the default model is version 4
+-------------------------------------------------------------------------------
+    zero_threshold, full_threshold   predict 0 (24) when the distribution model gives the dry (24 h)
+                                     class a probability above the threshold
+    snap_low, snap_high              predictions below snap_low become 0, above snap_high become 24
+    blend                            "mean", or "median": weighted median of the three models
+    fold_average                     levels ("hourly", "neural", "daily") whose prediction is the
+                                     average of the fold models and of the complete model
+    use_location                     False: latitude, longitude and altitude removed
+    station_weights                  {station_id: weight}, multiplies the weight of the training days
+    daily_params                     replaces some parameters of the main daily model
+    monotone                         monotone constraints in the main daily model
+    hourly_seeds, neural_seeds       number of trainings averaged for each hourly model
+    poisson_features                 quartiles of the duration, from the Poisson binomial law of the
+                                     24 hourly predictions
+    neural_daily_loss                weight of the error on the daily sum in the loss of neural.py
 """
 import os
 import tempfile
@@ -54,6 +71,10 @@ DISTRIBUTION_PARAMS = dict(objective="multiclass", learning_rate=0.08, n_estimat
 # weights of the final average, rounded from weights learned on other stations
 BLEND = {"main": 0.5, "distribution": 0.3, "direct_gru": 0.2}
 MAX_THREADS = 16      # LightGBM gets slower beyond, on machines with many cores
+LOCATION = ("latitude", "longitude", "altitude")
+# expected direction of the duration, for the option monotone
+INCREASING = ("p_sum", "p_night", "hu_ge90", "hrr_hours", "hwet_proxy")      # and the outputs q_* of neural.py
+DECREASING = ("hdpd_mean", "hdpd_min")
 # variables of the daily table built from the hourly files (removed when hourly_features is False)
 HOURLY_DERIVED_PREFIXES = ("hu", "hdpd", "hrr", "hwet", "hsince", "hdry", "hvx", "hcalm", "hrg", "ht_i5")
 
@@ -93,11 +114,38 @@ def _median_duration(classes, proba):
     return np.where(j == 0, 0.0, j - 1 + inside)
 
 
+def _poisson_quantiles(p, prefix):
+    """Quartiles of the number of wet hours if the 24 hours were independent (Poisson binomial law)."""
+    p = np.clip(np.nan_to_num(np.asarray(p, float)), 0, 1)
+    law = np.zeros((len(p), 25))
+    law[:, 0] = 1
+    for j in range(p.shape[1]):
+        law[:, 1:] = law[:, 1:] * (1 - p[:, [j]]) + law[:, :-1] * p[:, [j]]
+        law[:, 0] *= 1 - p[:, j]
+    cum, row, out = law.cumsum(1), np.arange(len(p)), {}
+    for q in (0.25, 0.5, 0.75):
+        j = (cum >= q - 1e-12).argmax(1)
+        below = np.where(j > 0, cum[row, j - 1], 0.0)
+        out[f"{prefix}_pb{int(100 * q)}"] = np.clip(j - 0.5 + (q - below) / np.maximum(law[row, j], 1e-9), 0, 24)
+    return pd.DataFrame(out).astype(np.float32)
+
+
+def _weighted_median(P, W):
+    """Weighted median of each row of P; a weight of 0 removes the value."""
+    o = np.argsort(np.where(W > 0, P, np.inf), axis=1)
+    Ps, Ws = np.take_along_axis(P, o, 1), np.take_along_axis(W, o, 1)
+    c = Ws.cumsum(1)
+    return Ps[np.arange(len(P)), (c >= c[:, [-1]] / 2 - 1e-12).argmax(1)]
+
+
 class Model:
     def __init__(self, hourly_features=True, hourly_stacking=True, neural_hourly=True, label_cleaning=True,
                  physical_features=True, recent_weighting=True,
                  distribution_model=True, direct_gru=True, daily_seeds=2, direct_seeds=2, old_weight=0.25, recent_from=2019,
-                 n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1):
+                 n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1,
+                 zero_threshold=None, full_threshold=None, snap_low=None, snap_high=None, blend="mean",
+                 fold_average=(), use_location=True, station_weights=None, daily_params=None, monotone=False,
+                 hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0):
         self.hourly_features = hourly_features      # daily aggregates of the hourly files
         self.hourly_stacking = hourly_stacking      # contribution 1
         self.neural_hourly = neural_hourly          # contribution 2
@@ -114,6 +162,14 @@ class Model:
         self.cleaning_window = cleaning_window      # days
         self.cleaning_threshold = cleaning_threshold  # hours
         self.seed = seed
+        # options under test, see the top of this file
+        self.zero_threshold, self.full_threshold = zero_threshold, full_threshold
+        self.snap_low, self.snap_high, self.blend = snap_low, snap_high, blend
+        self.fold_average, self.use_location = tuple(fold_average), use_location
+        self.station_weights, self.daily_params = station_weights, dict(daily_params or {})
+        self.monotone, self.poisson_features = monotone, poisson_features
+        self.hourly_seeds, self.neural_seeds = hourly_seeds, neural_seeds
+        self.neural_daily_loss = neural_daily_loss
         self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
@@ -129,6 +185,8 @@ class Model:
         cols = F.daily_feature_names(table)
         if not self.hourly_features:
             cols = [c for c in cols if not c.startswith(HOURLY_DERIVED_PREFIXES)]
+        if not self.use_location:
+            cols = [c for c in cols if c not in LOCATION]
         return cols
 
     def _lgb(self, params, seed=0):
@@ -141,6 +199,15 @@ class Model:
 
     def fit_tables(self, d, ht):
         """Training from the tables built by features.py (used directly by scripts/cv.py)."""
+        d, folds = self._fit_hourly(d, ht)
+        y, w, keep = self._fit_cleaning(d, folds)
+        self._fit_trees(d, y, w, keep, folds)
+        if self.direct_gru:
+            self._fit_direct(ht, d, y, w, keep)
+        return self
+
+    def _fit_hourly(self, d, ht):
+        """Hourly models. Returns the daily table with their out-of-fold predictions, and the folds."""
         d = d[d.dh.notna()].reset_index(drop=True)
         k = min(self.n_folds, d.station_id.nunique())   # never an empty fold, even on a tiny dataset
         folds = _station_folds(d.station_id.values, k, self.seed)
@@ -154,11 +221,15 @@ class Model:
             y = ht.h.values
             ok = np.isfinite(y) & np.isfinite(hfold)
             p = np.full(len(ht), np.nan, dtype=np.float32)
+            self.hourly_fold_models_ = []
             for i in range(k):
                 te = hfold == i
-                m = self._lgb(HOURLY_PARAMS).fit(ht.loc[ok & ~te, self.hourly_cols_], y[ok & ~te])
-                p[te] = m.predict(ht.loc[te, self.hourly_cols_])
-            self.hourly_model_ = self._lgb(HOURLY_PARAMS).fit(ht.loc[ok, self.hourly_cols_], y[ok])
+                ms = [self._lgb(HOURLY_PARAMS, s).fit(ht.loc[ok & ~te, self.hourly_cols_], y[ok & ~te])
+                      for s in range(self.hourly_seeds)]
+                p[te] = np.mean([m.predict(ht.loc[te, self.hourly_cols_]) for m in ms], axis=0)
+                self.hourly_fold_models_ += ms
+            self.hourly_models_ = [self._lgb(HOURLY_PARAMS, s).fit(ht.loc[ok, self.hourly_cols_], y[ok])
+                                   for s in range(self.hourly_seeds)]
             d = d.merge(_hourly_outputs(ht, p), on=["station_id", "date"], how="left")
 
         if self.neural_hourly:
@@ -170,19 +241,39 @@ class Model:
             np.save(os.path.join(self.neural_dir_, "Y.npy"), Yn)
             np.save(os.path.join(self.neural_dir_, "fold.npy"), nfold.fillna(-1).values.astype(int))
             np.save(os.path.join(self.neural_dir_, "seed.npy"), np.array(self.seed))
+            np.save(os.path.join(self.neural_dir_, "conf.npy"), np.array([self.neural_seeds, self.neural_daily_loss]))
             del Xn, Yn
             neural.run_worker("train", self.neural_dir_)
             q = np.load(os.path.join(self.neural_dir_, "oof.npy"))
             d = d.merge(neural.daily_outputs(keys, q), on=["station_id", "date"], how="left")
             for f in ("X.npy", "Y.npy", "fold.npy", "oof.npy"):
                 os.remove(os.path.join(self.neural_dir_, f))
+        return self._add_poisson(d), folds
 
+    def _add_poisson(self, d):
+        if not self.poisson_features:
+            return d
+        new = [_poisson_quantiles(d[[f"{c}_h{j:02d}" for j in range(1, 25)]], c) for c in "pq" if f"{c}_h01" in d]
+        return pd.concat([d.reset_index(drop=True)] + new, axis=1)
+
+    def _main_params(self):
+        p = {**DAILY_PARAMS, **self.daily_params}
+        if self.monotone:
+            p["monotone_constraints"] = [1 if c in INCREASING or c.startswith("q_") else -1 if c in DECREASING else 0
+                                         for c in self.daily_cols_]
+        return p
+
+    def _fit_cleaning(self, d, folds):
+        """Weights of the training days, and the days kept by the label cleaning."""
+        k = folds.max() + 1
         self.daily_cols_ = self._daily_features(d)
         X, y = d[self.daily_cols_], d.dh.values
         keep = np.ones(len(d), dtype=bool)
         # the sensors are more reliable in recent years, and the test years are recent
         w = np.where(d.date.dt.year.values >= self.recent_from, 1.0, self.old_weight) \
             if self.recent_weighting else np.ones(len(d))
+        if self.station_weights:
+            w = w * d.station_id.map(self.station_weights).fillna(1.0).values
 
         if self.label_cleaning:
             # first pass: what do the other stations predict for each station?
@@ -201,17 +292,24 @@ class Model:
             keep = ~(np.abs(drift) > self.cleaning_threshold)
             self.n_discarded_ = int((~keep).sum())
 
+        return y, w, keep
+
+    def _fit_trees(self, d, y, w, keep, folds):
+        """Daily tree models: absolute error, and distribution."""
+        X, params = d[self.daily_cols_], self._main_params()
         self.n_train_ = int(keep.sum())
-        self.daily_models_ = [self._lgb(DAILY_PARAMS, s).fit(X[keep], y[keep], sample_weight=w[keep])
+        self.daily_models_ = [self._lgb(params, s).fit(X[keep], y[keep], sample_weight=w[keep])
                               for s in range(self.daily_seeds)]
+        self.daily_fold_models_ = []
+        if "daily" in self.fold_average:
+            for i in range(folds.max() + 1):
+                tr = keep & (folds != i)
+                self.daily_fold_models_.append(self._lgb(params).fit(X[tr], y[tr], sample_weight=w[tr]))
         if self.distribution_model:
             classes = np.clip(np.ceil(y[keep] - 1e-9), 0, 24).astype(int)
             self.distribution_model_ = lgb.LGBMClassifier(
                 **DISTRIBUTION_PARAMS, random_state=self.seed, n_jobs=self.n_jobs
             ).fit(X[keep], classes, sample_weight=w[keep])
-        if self.direct_gru:
-            self._fit_direct(ht, d, y, w, keep)
-        return self
 
     def _fit_direct(self, ht, d, y, w, keep):
         """Network of the daily duration, trained on the same days and weights as the daily model."""
@@ -236,26 +334,32 @@ class Model:
     def predict_tables(self, d, ht):
         d = d.reset_index(drop=True)
         if self.hourly_stacking:
-            p = self.hourly_model_.predict(ht[self.hourly_cols_])
+            ms = self.hourly_models_ + (self.hourly_fold_models_ if "hourly" in self.fold_average else [])
+            p = np.mean([m.predict(ht[self.hourly_cols_]) for m in ms], axis=0)
             d = d.merge(_hourly_outputs(ht, p), on=["station_id", "date"], how="left")
         if self.neural_hourly:
             Xn, _, keys = neural.build_windows(ht)
             np.save(os.path.join(self.neural_dir_, "X.npy"), Xn)
             del Xn
             neural.run_worker("predict", self.neural_dir_)
-            q = np.load(os.path.join(self.neural_dir_, "pred.npy"))
+            q = np.load(os.path.join(self.neural_dir_, "pred.npy"))       # (models, n, 24), complete models first
+            q = (q if "neural" in self.fold_average else q[:self.neural_seeds]).mean(0)
             d = d.merge(neural.daily_outputs(keys, q), on=["station_id", "date"], how="left")
             for f in ("X.npy", "pred.npy"):
                 os.remove(os.path.join(self.neural_dir_, f))
+        d = self._add_poisson(d)
         for c in self.daily_cols_:
             if c not in d:
                 d[c] = np.nan
         X = d[self.daily_cols_]
         seeds = [np.clip(m.predict(X), 0, 24) for m in self.daily_models_]
-        parts = {"main": np.mean(seeds, axis=0)}
+        folds = [np.clip(m.predict(X), 0, 24) for m in self.daily_fold_models_]
+        parts = {"main": np.mean(seeds + folds, axis=0)}
         if self.distribution_model:
             m = self.distribution_model_
-            parts["distribution"] = _median_duration(m.classes_, m.predict_proba(X))
+            proba = np.zeros((len(X), 25))
+            proba[:, np.asarray(m.classes_, int)] = m.predict_proba(X)
+            parts["distribution"] = _median_duration(np.arange(25), proba)
         if self.direct_gru:
             Xn, _, keys = direct.build_windows(ht)
             np.save(os.path.join(self.direct_dir_, "X.npy"), Xn)
@@ -268,7 +372,18 @@ class Model:
         # days without a prediction of the network (no hourly data): average of the other models
         P = np.column_stack(list(parts.values()))
         W = np.array([BLEND[k] for k in parts]) * np.isfinite(P)
-        dh = np.clip((np.nan_to_num(P) * W).sum(1) / W.sum(1), 0, 24)
+        if self.blend == "median":
+            dh = np.clip(_weighted_median(np.nan_to_num(P), W), 0, 24)
+        else:
+            dh = np.clip((np.nan_to_num(P) * W).sum(1) / W.sum(1), 0, 24)
+        if self.snap_low is not None:
+            dh = np.where(dh < self.snap_low, 0.0, dh)
+        if self.snap_high is not None:
+            dh = np.where(dh > self.snap_high, 24.0, dh)
+        if self.distribution_model and self.zero_threshold is not None:
+            dh = np.where(proba[:, 0] > self.zero_threshold, 0.0, dh)
+        if self.distribution_model and self.full_threshold is not None:
+            dh = np.where(proba[:, 24] > self.full_threshold, 24.0, dh)
         # each part is kept for the ablation study (scripts/cv.py)
         self.parts_ = pd.DataFrame({**parts, **{f"main_seed{s}": v for s, v in enumerate(seeds)}})
         return pd.DataFrame({"station_id": d.station_id.values,

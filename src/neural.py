@@ -118,8 +118,10 @@ def _normalise(X, mu, sd):
     return np.nan_to_num(X, nan=0.0)
 
 
-def _fit(torch, X, Y, seed):
-    """Train on (X, Y); the normalisation is learned on X. Returns (net, mu, sd)."""
+def _fit(torch, X, Y, seed, daily_loss=0.0):
+    """Train on (X, Y); the normalisation is learned on X. Returns (net, mu, sd).
+
+    daily_loss is the weight of the absolute error on the sum of the 24 hours (complete days only)."""
     torch.manual_seed(seed)
     np.random.seed(seed)
     dev, nc = _device(torch), len(CHANNELS)
@@ -141,7 +143,11 @@ def _fit(torch, X, Y, seed):
         for i in range(0, len(xt), BATCH):
             b = perm[i:i + BATCH]
             x, y, m = xt[b].to(dev), yt[b].to(dev), mt[b].to(dev)
-            loss = (loss_fn(net(x), y) * m).sum() / m.sum().clamp(min=1)
+            z = net(x)
+            loss = (loss_fn(z, y) * m).sum() / m.sum().clamp(min=1)
+            if daily_loss > 0:
+                full = (m.sum(1) == 24).float()
+                loss = loss + daily_loss * ((torch.sigmoid(z).sum(1) - y.sum(1)).abs() * full).sum() / full.sum().clamp(min=1)
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -166,20 +172,29 @@ def _main(mode, workdir):
     if mode == "train":
         Y, fold = np.load(os.path.join(workdir, "Y.npy")), np.load(os.path.join(workdir, "fold.npy"))
         seed = int(np.load(os.path.join(workdir, "seed.npy")))
+        n_seeds, daily_loss = np.load(os.path.join(workdir, "conf.npy"))
+        seeds = [seed + j for j in range(int(n_seeds))]
         oof = np.full((len(X), 24), np.nan, dtype=np.float32)
+        nets = []                                   # complete models first, then the fold models
         for i in np.unique(fold[fold >= 0]):
-            net, mu, sd = _fit(torch, X[fold != i], Y[fold != i], seed)
-            oof[fold == i] = _predict(torch, net, mu, sd, X[fold == i])
+            out = []
+            for sd_ in seeds:
+                nets.append(_fit(torch, X[fold != i], Y[fold != i], sd_, daily_loss))
+                out.append(_predict(torch, *nets[-1], X[fold == i]))
+            oof[fold == i] = np.mean(out, axis=0)
             print(f"neural hourly model: fold {i} done", flush=True)
         np.save(os.path.join(workdir, "oof.npy"), oof)
-        net, mu, sd = _fit(torch, X, Y, seed)
-        torch.save({"state": {k: v.cpu() for k, v in net.state_dict().items()}, "mu": mu, "sd": sd,
-                    "channels": X.shape[2]}, os.path.join(workdir, "model.pt"))
+        nets = [_fit(torch, X, Y, sd_, daily_loss) for sd_ in seeds] + nets
+        torch.save({"nets": [{"state": {k: v.cpu() for k, v in net.state_dict().items()}, "mu": mu, "sd": sd}
+                             for net, mu, sd in nets], "channels": X.shape[2]}, os.path.join(workdir, "model.pt"))
     else:
         ck = torch.load(os.path.join(workdir, "model.pt"), weights_only=False)
-        net = _net(torch, ck["channels"]).to(_device(torch))
-        net.load_state_dict(ck["state"])
-        np.save(os.path.join(workdir, "pred.npy"), _predict(torch, net, ck["mu"], ck["sd"], X))
+        out = []
+        for c in ck["nets"]:
+            net = _net(torch, ck["channels"]).to(_device(torch))
+            net.load_state_dict(c["state"])
+            out.append(_predict(torch, net, c["mu"], c["sd"], X))
+        np.save(os.path.join(workdir, "pred.npy"), np.stack(out))
 
 
 if __name__ == "__main__":
