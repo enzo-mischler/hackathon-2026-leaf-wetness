@@ -45,6 +45,23 @@ Seulement 7 stations, donc pas une preuve, mais une alerte. Contrôle prévu ava
 v4 et de la v5 sur un autre découpage des stations (`scripts/cv.py --seed 2`), avec aussi la moyenne des deux versions
 (découpage 1 : −0,0145 ± 0,0038 contre v4 + seuils, 26/35 ; idée venue après le score public).
 
+Verdict du contrôle (découpage 2, modèle complet réentraîné, seuils des deux côtés) : la v5 est confirmée.
+
+| Version | 2021–2025 | Effet contre v4 | Toutes années | Effet |
+|---|---|---|---|---|
+| v4 + seuils | 2.356 | – | 2.907 | – |
+| v5 | 2.333 | −0.0235 ± 0.0088 (24/35) | 2.898 | −0.0089 ± 0.0058 |
+| Moyenne v4 et v5 | 2.338 | −0.0185 ± 0.0045 (28/35) | 2.896 | −0.0107 ± 0.0030 |
+
+## Assemblage de variantes (découpage 1, seuils des deux côtés)
+
+Les variantes rejetées seules se complètent. Choisi parmi 31 combinaisons : à confirmer sur le découpage 2 avant toute décision.
+
+| Moyenne de | 2021–2025 | Effet contre v4 | Toutes années | Effet |
+|---|---|---|---|---|
+| capteur dans arbres et réseau + capteur avec heures nettoyées | 2.319 | −0.0346 ± 0.0075 (28/35) | 2.892 | −0.0150 ± 0.0064 |
+| les cinq versions | 2.326 | −0.0282 ± 0.0059 (30/35) | 2.891 | −0.0161 ± 0.0046 |
+
 ## Capteur résistif simulé : banc allégé
 
 Arbres horaires réduits (35 % des heures depuis 2018), erreur sur la somme des 24 heures, station évaluée exclue.
