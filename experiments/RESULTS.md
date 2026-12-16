@@ -15,6 +15,10 @@ Le modèle par défaut de la branche redonne exactement la v4 (échantillon du k
 | A4 Deux seuils (< 0,3 h → 0 ; > 23 h → 24) | `snap_low`, `snap_high` | 2.356 | −0.0043 ± 0.0007 | 2.909 | −0.0026 | nul | **gardée** | soumis le 16/12 : 2,42764 contre 2,43192 |
 | Phénomènes Météo-France (brouillard, brume, gelée, verglas, orage, grêle, neige) | – | – | +0.026 ± 0.012 | – | +0.009 | – | rejetée | correcteur sur la v4 ; rosée et humectation jamais lues |
 | État du capteur deviné (mer, saison, météo, autres instruments) | – | – | +0.002 ± 0.002 | – | +0.003 | – | rejetée | état connu : −0,157 h, mais imprévisible sur une station inconnue (AUC 0,66 à 0,69) |
+| A1 Classe extrême si P > 0,6 | `zero_threshold`, `full_threshold` | 2.353 | −0.0054 ± 0.0009 | 2.909 | −0.0014 | nul | non retenue | passe le critère, mais équivalente à A4, moins stable toutes années |
+| A3 Mélange appris (régression quantile) | – | 2.354 | −0.0043 ± 0.0038 | 2.924 | +0.0144 | nul | rejetée | |
+| A3 Mélange appris (LightGBM) | – | 2.376 | +0.0174 ± 0.0052 | 2.924 | +0.0137 | nul | rejetée | |
+| **B8 Capteur résistif simulé, arbres horaires** | `simulated_sensor=True` | 2.340 | **−0.0181 ± 0.0074** (22/35) | 2.902 | −0.0083 ± 0.0053 | à mesurer | **gardée** | avec A4 : −0.0225 ± 0.0075 (24/35), toutes années −0.0109 ± 0.0054 |
 
 ## Capteur résistif simulé : banc allégé
 
