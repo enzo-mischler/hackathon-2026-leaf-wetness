@@ -22,6 +22,24 @@ Le modèle par défaut de la branche redonne exactement la v4 (échantillon du k
 | B8 Capteur simulé aussi dans le réseau horaire | `simulated_networks=True` | 2.333 | −0.0256 (dont −0.0075 ± 0.0035 de plus que les arbres seuls) | 2.903 | +0.0009 de plus | +1 h pour 5 groupes | rejetée | sous la barre de 0,01 h fixée le 16/12 |
 | B9 Nettoyage des étiquettes aussi dans les arbres horaires (avec capteur simulé) | `hourly_cleaning="trees"` | 2.330 (avec seuils) | −0.0064 ± 0.0049 de plus que B8 + A4 (23/35) | 2.902 | +0.0032 ± 0.0052 | une seconde passe d'arbres horaires | rejetée | −0,24 h sur le banc allégé, mais le modèle du jour corrigeait déjà ce biais |
 | B8 Second capteur simulé, calibré | `calibrated_sensor=True` | 2.337 (avec seuils) | +0.0009 ± 0.0030 de plus que B8 + A4 (17/35) | 2.899 | −0.0001 ± 0.0023 | une simulation de plus | rejetée | −0,016 h sur le banc allégé, rien dans le modèle complet |
+| B1 Moyenne des modèles croisés, arbres horaires | `fold_average` | 2.353 | −0.0012 ± 0.0011 (22/35) | 2.908 | +0.0008 ± 0.0008 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B1 Moyenne des modèles croisés, réseau horaire | `fold_average` | 2.352 | −0.0014 ± 0.0021 (21/35) | 2.910 | +0.0032 ± 0.0018 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B1 Moyenne des modèles croisés, arbres et réseau | `fold_average` | 2.351 | −0.0031 ± 0.0025 (20/35) | 2.911 | +0.0037 ± 0.0022 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B1 Moyenne des modèles croisés, arbres du jour | `fold_average` | 2.355 | +0.0008 ± 0.0009 (20/35) | 2.907 | −0.0000 ± 0.0007 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B4 Feuilles d'au moins 200 jours | `daily_params` | 2.353 | −0.0011 ± 0.0008 (18/35) | 2.907 | −0.0002 ± 0.0007 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B4 Feuilles d'au moins 400 jours | `daily_params` | 2.354 | −0.0001 ± 0.0013 (24/35) | 2.907 | +0.0002 ± 0.0010 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B4 Seuils de coupe au hasard | `daily_params` | 2.358 | +0.0046 ± 0.0025 (15/35) | 2.910 | +0.0029 ± 0.0016 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B4 Lissage des chemins, 1 | `daily_params` | 2.354 | −0.0001 ± 0.0007 (20/35) | 2.907 | −0.0001 ± 0.0006 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B4 Lissage des chemins, 10 | `daily_params` | 2.354 | +0.0003 ± 0.0009 (16/35) | 2.907 | +0.0000 ± 0.0006 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B5 Perte de Huber | `daily_params` | 2.355 | +0.0013 ± 0.0012 (17/35) | 2.907 | +0.0003 ± 0.0011 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B5 Perte de Huber et contraintes de monotonie | `monotone` | 2.359 | +0.0054 ± 0.0019 (8/35) | 2.908 | +0.0009 ± 0.0019 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+
+## Score public de la v5 (v4 + B8 arbres + A4)
+
+Soumise le 16/12 : 2,44316, contre 2,42764 pour la v4 avec seuils, alors que la validation annonçait −0,018 ± 0,008.
+Seulement 7 stations, donc pas une preuve, mais une alerte. Contrôle prévu avant toute décision : validation complète de la
+v4 et de la v5 sur un autre découpage des stations (`scripts/cv.py --seed 2`), avec aussi la moyenne des deux versions
+(découpage 1 : −0,0145 ± 0,0038 contre v4 + seuils, 26/35 ; idée venue après le score public).
 
 ## Capteur résistif simulé : banc allégé
 
