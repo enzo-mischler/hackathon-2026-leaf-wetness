@@ -33,6 +33,10 @@ Le modèle par défaut de la branche redonne exactement la v4 (échantillon du k
 | B4 Lissage des chemins, 10 | `daily_params` | 2.354 | +0.0003 ± 0.0009 (16/35) | 2.907 | +0.0000 ± 0.0006 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
 | B5 Perte de Huber | `daily_params` | 2.355 | +0.0013 ± 0.0012 (17/35) | 2.907 | +0.0003 ± 0.0011 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
 | B5 Perte de Huber et contraintes de monotonie | `monotone` | 2.359 | +0.0054 ± 0.0019 (8/35) | 2.908 | +0.0009 ± 0.0019 | – | rejetée | seuils A4 des deux côtés (référence 2.354 et 2.907) ; sous la barre de 0,01 h |
+| B2 Sans la position (latitude, longitude, altitude selon `use_location`) | `use_location=False` | 2.372 | +0.0181 ± 0.0059 (13/35) | 2.920 | +0.0129 ± 0.0060 | – | rejetée | seuils A4 des deux côtés |
+| B6 Distance à la mer dans les modèles du jour | `sea_distance=True` | 2.355 | +0.0012 ± 0.0038 (21/35) | 2.909 | +0.0017 ± 0.0026 | – | rejetée | seuils A4 des deux côtés |
+| B6 Distance à la mer à la place de la position | `sea_distance=True, use_location=False` | 2.364 | +0.0106 ± 0.0059 (15/35) | 2.921 | +0.0141 ± 0.0059 | – | rejetée | seuils A4 des deux côtés |
+| C2 Variables sur la fréquence des pluies | `poisson_features=True` | 2.355 | +0.0009 ± 0.0015 (14/35) | 2.907 | −0.0002 ± 0.0013 | – | rejetée | seuils A4 des deux côtés |
 
 ## Score public de la v5 (v4 + B8 arbres + A4)
 
