@@ -355,6 +355,33 @@ def sensor_features(ht, stations):
                      rain_7d=rr.groupby(ht.station_id).transform(lambda x: x.rolling(168, min_periods=1).sum()).astype(np.float32))
 
 
+def simulated_sensor(ht, stations):
+    """Simulation of a resistive sensor, hour by hour. The current depends on a water film (rain and
+    condensation, minus evaporation, le_pm) and on the ions on the sensor: dry deposition, higher near
+    the sea, and ions of the rain, purer as the event goes on; the rain also rinses the sensor. Ice
+    hardly conducts. The constants are orders of magnitude, they were not fitted."""
+    sea = pd.Series(sea_distance(stations.latitude, stations.longitude), stations.station_id.values)
+    parts = []
+    for sid, g in ht.groupby("station_id", sort=False):
+        rr, le = g.rr.fillna(0).values, g.le_pm.fillna(0).values * 3600 / 2.45e6       # mm/h, negative: dew
+        temp = g.i5.fillna(g.t).fillna(10).values
+        salt = np.exp(-float(sea.get(sid, 200)) / 60)
+        ion, film = np.zeros(len(g)), np.zeros(len(g))
+        q, w, event = 0.5, 0.0, 0.0
+        for k in range(len(g)):
+            event = event + rr[k] if rr[k] > 0 else 0.0
+            q += 0.004 * (0.3 + 3 * salt) + rr[k] * 0.15 * (0.15 + 2 * salt) / (1 + event / 2) ** 0.5
+            q *= np.exp(-0.5 * rr[k])
+            w = min(w + rr[k] + max(-le[k], 0), 0.4)
+            ion[k], film[k] = q, w
+            w = max(w - max(le[k], 0), 0)
+        current = ion * film * np.clip(1 + 0.02 * (temp - 25), 0.2, None) * \
+            np.where(temp < 0, np.exp(np.maximum(temp, -6)), 1)
+        parts.append(pd.DataFrame({"sim_ion": ion, "sim_film": film, "sim_current": np.log(current + 1e-4)},
+                                  index=g.index, dtype=np.float32))
+    return ht.join(pd.concat(parts))
+
+
 NOT_FEATURES = ("station_id", "date", "date_j", "dh", "name")
 
 
