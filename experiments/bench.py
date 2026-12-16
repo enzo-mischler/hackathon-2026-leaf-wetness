@@ -46,7 +46,7 @@ def path(i, name):
     return os.path.join(OUT, f"f{i}_{name}")
 
 
-def hourly_outputs(i, kind, dtr, htr, hte, seed=0, lam=0.0, sim=False):
+def hourly_outputs(i, kind, dtr, htr, hte, seed=0, lam=0.0, sim=False, clean=""):
     """Predictions of one hourly model: out-of-fold on the training stations, and of each model
     (complete one first, then the five fold models) on the held-out stations."""
     kind_ = kind + ("sens" if kind == "p" and "sea" in htr else "") + ("sim" if kind == "p" and "sim_ion" in htr else "") \
@@ -55,17 +55,26 @@ def hourly_outputs(i, kind, dtr, htr, hte, seed=0, lam=0.0, sim=False):
         kind_ += "sim" if sim else ""
         if not sim:
             htr, hte = (h.drop(columns=neural.SIMULATED, errors="ignore") for h in (htr, hte))
+    kind_ += clean
     name = path(i, f"{kind_}_s{seed}" + (f"_l{lam}" if lam else "") + ".npz")
     if os.path.exists(name):
         z = np.load(name); return z["oof"], z["test"]
     t = time.time()
+    if clean:      # days discarded by the label cleaning of v4 (learned on the training stations only)
+        ref = pickle.load(open(path(i, "ref.pkl"), "rb"))
+        bad = dtr.loc[~ref["keep"], K].assign(bad=1.0)
+        bad = htr[K].merge(bad, on=K, how="left").bad.notna().values
+        htr = htr.assign(h=np.where(bad, np.nan, htr.h.values))
+        print(f"  fold {i} {kind}: {bad.mean():.3f} of the hours discarded", flush=True)
+    hw = np.where(htr.date.dt.year.values >= 2019, 1.0, 0.25) if "w" in clean else None
     folds = M._station_folds(dtr.station_id.values, 5, 0)
     per = pd.Series(folds, index=dtr.station_id.values).groupby(level=0).first()
     if kind == "p":
         cols, f, y = F.hourly_feature_names(htr), htr.station_id.map(per).values, htr.h.values
         ok = np.isfinite(y) & np.isfinite(f)
         oof, test = np.full(len(htr), np.nan, np.float32), []
-        fit = lambda m: M.lgb.LGBMRegressor(**M.HOURLY_PARAMS, random_state=seed, n_jobs=N_JOBS).fit(htr.loc[m, cols], y[m])
+        fit = lambda m: M.lgb.LGBMRegressor(**M.HOURLY_PARAMS, random_state=seed, n_jobs=N_JOBS).fit(
+            htr.loc[m, cols], y[m], sample_weight=None if hw is None else hw[m])
         for j in [None, 0, 1, 2, 3, 4]:
             te = f == j if j is not None else np.zeros(len(f), bool)
             m = fit(ok & ~te)
@@ -157,6 +166,9 @@ VARIANTS = {
     "B8_sim2": ({}, "trees"),                              # two simulated sensors in the hourly trees
     "B8_sim2_q": ({}, "trees", "", dict(sim="q")),
     "B8_sim2_qg": ({}, "trees", "", dict(sim="qg")),
+    "B9_sim_c": ({}, "trees", "", dict(cp="c")),           # simulated sensor + label cleaning in the hourly trees
+    "B9_sim_cw": ({}, "trees", "", dict(cp="cw")),         # + recent years
+    "B9_sim_cq": ({}, "trees", "", dict(cp="c", cq="c")),  # + cleaning in the hourly network
     "C2": ({"poisson_features": True}, "trees"),
     "C1_neural3": ({}, "trees", "", dict(qs=[(0, 0), (1, 0), (2, 0)])),
     "C1_lgb2": ({}, "trees", "", dict(ps=[0, 1])),
@@ -178,8 +190,8 @@ def run(names):
         for n in names:
             params, what, avg, src = VARIANTS[n] + ("", {})[len(VARIANTS[n]) - 2:]
             t = time.time()
-            P = [hourly_outputs(i, "p", dtr, htr, hte, s) for s in src.get("ps", [0])]
-            Q = [hourly_outputs(i, "q", dtr, htr, hte, s, l, "q" in src.get("sim", "")) for s, l in src.get("qs", [(0, 0)])]
+            P = [hourly_outputs(i, "p", dtr, htr, hte, s, clean=src.get("cp", "")) for s in src.get("ps", [0])]
+            Q = [hourly_outputs(i, "q", dtr, htr, hte, s, l, "q" in src.get("sim", ""), src.get("cq", "")) for s, l in src.get("qs", [(0, 0)])]
             test = lambda A, full: np.mean([a[1].mean(0) if full else a[1][0] for a in A], axis=0)
             d = stack(dtr, htr, np.mean([a[0] for a in P], axis=0), np.mean([a[0] for a in Q], axis=0))
             e = stack(dte, hte, test(P, "p" in avg), test(Q, "q" in avg))
