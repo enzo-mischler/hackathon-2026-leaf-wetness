@@ -42,6 +42,7 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
                                      rain inland, in winter)
     sensor_features                  distance to the sea and rain event in the hourly tree model
     simulated_sensor                 output of a simulated resistive sensor in the hourly tree model
+    simulated_networks               the two networks also read the simulated sensor
     station_weights                  {station_id: weight}, multiplies the weight of the training days
     daily_params                     replaces some parameters of the main daily model
     monotone                         monotone constraints in the main daily model
@@ -150,7 +151,7 @@ class Model:
                  zero_threshold=None, full_threshold=None, snap_low=None, snap_high=None, blend="mean",
                  fold_average=(), use_location=True, station_weights=None, daily_params=None, monotone=False,
                  hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0,
-                 sea_distance=False, sensor_features=False, simulated_sensor=False):
+                 sea_distance=False, sensor_features=False, simulated_sensor=False, simulated_networks=False):
         self.hourly_features = hourly_features      # daily aggregates of the hourly files
         self.hourly_stacking = hourly_stacking      # contribution 1
         self.neural_hourly = neural_hourly          # contribution 2
@@ -176,6 +177,7 @@ class Model:
         self.hourly_seeds, self.neural_seeds = hourly_seeds, neural_seeds
         self.neural_daily_loss, self.sea_distance = neural_daily_loss, sea_distance
         self.sensor_features, self.simulated_sensor = sensor_features, simulated_sensor
+        self.simulated_networks = simulated_networks
         self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
@@ -190,6 +192,9 @@ class Model:
         if self.simulated_sensor:
             ht = F.simulated_sensor(ht, st)
         return F.daily_table(F.read_daily(folder), st, agg), ht
+
+    def _network_table(self, ht):
+        return ht if self.simulated_networks else ht.drop(columns=neural.SIMULATED, errors="ignore")
 
     def _daily_features(self, table):
         cols = F.daily_feature_names(table)
@@ -245,7 +250,7 @@ class Model:
         if self.neural_hourly:
             # same principle with the neural network, trained in a separate process
             self.neural_dir_ = tempfile.mkdtemp(prefix="leafwet_neural_")
-            Xn, Yn, keys = neural.build_windows(ht)
+            Xn, Yn, keys = neural.build_windows(self._network_table(ht))
             nfold = keys.station_id.map(pd.Series(folds, index=d.station_id.values).groupby(level=0).first())
             np.save(os.path.join(self.neural_dir_, "X.npy"), Xn)
             np.save(os.path.join(self.neural_dir_, "Y.npy"), Yn)
@@ -326,7 +331,7 @@ class Model:
     def _fit_direct(self, ht, d, y, w, keep):
         """Network of the daily duration, trained on the same days and weights as the daily model."""
         self.direct_dir_ = tempfile.mkdtemp(prefix="leafwet_direct_")
-        Xn, Hn, keys = direct.build_windows(ht)
+        Xn, Hn, keys = direct.build_windows(self._network_table(ht))
         lab = pd.DataFrame({"station_id": d.station_id.values, "date": d.date.values, "y": y, "w": w})[keep]
         lab = keys.merge(lab, on=["station_id", "date"], how="left")
         for name, a in (("X", Xn), ("H", Hn), ("y", lab.y.values.astype(np.float32)),
@@ -350,7 +355,7 @@ class Model:
             p = np.mean([m.predict(ht[self.hourly_cols_]) for m in ms], axis=0)
             d = d.merge(_hourly_outputs(ht, p), on=["station_id", "date"], how="left")
         if self.neural_hourly:
-            Xn, _, keys = neural.build_windows(ht)
+            Xn, _, keys = neural.build_windows(self._network_table(ht))
             np.save(os.path.join(self.neural_dir_, "X.npy"), Xn)
             del Xn
             neural.run_worker("predict", self.neural_dir_)
@@ -373,7 +378,7 @@ class Model:
             proba[:, np.asarray(m.classes_, int)] = m.predict_proba(X)
             parts["distribution"] = _median_duration(np.arange(25), proba)
         if self.direct_gru:
-            Xn, _, keys = direct.build_windows(ht)
+            Xn, _, keys = direct.build_windows(self._network_table(ht))
             np.save(os.path.join(self.direct_dir_, "X.npy"), Xn)
             del Xn
             direct.run_worker("predict", self.direct_dir_)

@@ -18,7 +18,7 @@ import sys
 import numpy as np
 import pandas as pd
 
-from neural import _device
+from neural import SIMULATED, _device
 
 CHANNELS = ["u", "t", "rr", "rg", "vx", "vt", "u8", "u9", "i5", "dpd", "t_i5",
             "i5_td", "kt_prev", "rn_est", "le_pm"]      # the last four need physical_features
@@ -34,7 +34,7 @@ def build_windows(ht):
     Returns X (n, 120, channels) in half precision, H (n, 24) with the hourly wet fraction (NaN if
     unknown), and the keys (station_id, date) of the n rows.
     """
-    ch = [c for c in CHANNELS if c in ht]
+    ch = [c for c in CHANNELS + SIMULATED if c in ht]
     nc = len(ch)
     Xs, Hs, keys = [], [], []
     for sid, g in ht.groupby("station_id", sort=True):

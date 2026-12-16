@@ -17,6 +17,8 @@ import numpy as np
 import pandas as pd
 
 CHANNELS = ["u", "t", "rr", "rg", "vx", "vt", "u8", "u9", "i5", "dpd", "t_i5"]
+SIMULATED = ["sim_ion", "sim_film", "sim_current"]      # read when present (features.simulated_sensor)
+N_CLOCK = 5
 NIGHT = list(range(7)) + [21, 22, 23]
 EPOCHS, BATCH, HIDDEN = 8, 512, 96
 
@@ -29,14 +31,15 @@ def build_windows(ht):
     Returns X (n, 72, channels), Y (n, 24) with the hourly wet fraction (NaN if unknown), and the
     keys (station_id, date) of the n rows.
     """
-    nc = len(CHANNELS)
+    ch = CHANNELS + [c for c in SIMULATED if c in ht]
+    nc = len(ch)
     Xs, Ys, keys = [], [], []
     for sid, g in ht.groupby("station_id", sort=True):
         d0 = g.date.min()
         nd = (g.date.max() - d0).days + 1
         pos = (g.date - d0).dt.days.values * 24 + g.hour.values.astype(int) - 1
         a = np.full((nd * 24, nc), np.nan, dtype=np.float32)
-        a[pos] = g[CHANNELS].values
+        a[pos] = g[ch].values
         a[:, CHANNELS.index("rr")] = np.log1p(np.clip(a[:, CHANNELS.index("rr")], 0, None))
         y = np.full(nd * 24, np.nan, dtype=np.float32)
         y[pos] = g.h.values
@@ -112,7 +115,7 @@ def _net(torch, channels):
 
 
 def _normalise(X, mu, sd):
-    nc = len(CHANNELS)
+    nc = len(mu)
     X = X.copy()
     X[:, :, :nc] = (X[:, :, :nc] - mu) / sd
     return np.nan_to_num(X, nan=0.0)
@@ -124,7 +127,7 @@ def _fit(torch, X, Y, seed, daily_loss=0.0):
     daily_loss is the weight of the absolute error on the sum of the 24 hours (complete days only)."""
     torch.manual_seed(seed)
     np.random.seed(seed)
-    dev, nc = _device(torch), len(CHANNELS)
+    dev, nc = _device(torch), X.shape[2] - N_CLOCK
     flat = X[:, :, :nc].reshape(-1, nc)
     mu, sd = np.nanmean(flat, 0), np.nanstd(flat, 0) + 1e-6
     keep = np.isfinite(Y).any(1)

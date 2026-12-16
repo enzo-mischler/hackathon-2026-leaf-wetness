@@ -46,10 +46,14 @@ def path(i, name):
     return os.path.join(OUT, f"f{i}_{name}")
 
 
-def hourly_outputs(i, kind, dtr, htr, hte, seed=0, lam=0.0):
+def hourly_outputs(i, kind, dtr, htr, hte, seed=0, lam=0.0, sim=False):
     """Predictions of one hourly model: out-of-fold on the training stations, and of each model
     (complete one first, then the five fold models) on the held-out stations."""
     kind_ = kind + ("sens" if kind == "p" and "sea" in htr else "") + ("sim" if kind == "p" and "sim_ion" in htr else "")
+    if kind == "q":
+        kind_ += "sim" if sim else ""
+        if not sim:
+            htr, hte = (h.drop(columns=neural.SIMULATED, errors="ignore") for h in (htr, hte))
     name = path(i, f"{kind_}_s{seed}" + (f"_l{lam}" if lam else "") + ".npz")
     if os.path.exists(name):
         z = np.load(name); return z["oof"], z["test"]
@@ -83,6 +87,19 @@ def hourly_outputs(i, kind, dtr, htr, hte, seed=0, lam=0.0):
     np.savez(name, oof=oof, test=test)
     print(f"  fold {i} {os.path.basename(name)} {time.time() - t:.0f} s", flush=True)
     return oof, test
+
+
+def direct_sim(i, dtr, htr, dte, hte, ref):
+    """Direct network that also reads the simulated sensor (same days and weights as v4)."""
+    name = path(i, "gsim.npy")
+    if not os.path.exists(name):
+        m = M.Model(simulated_networks=True)
+        m._fit_direct(htr, dtr, dtr.dh.values, ref["w"], ref["keep"])
+        xn, _, keys = M.direct.build_windows(hte)
+        np.save(os.path.join(m.direct_dir_, "X.npy"), xn); M.direct.run_worker("predict", m.direct_dir_)
+        keys["g"] = np.load(os.path.join(m.direct_dir_, "pred.npy")); shutil.rmtree(m.direct_dir_)
+        np.save(name, dte[K].merge(keys, on=K, how="left").g.values)
+    return np.load(name)
 
 
 def stack(d, ht, p, q):
@@ -134,6 +151,8 @@ VARIANTS = {
     "B7_sens": ({}, "trees"),                              # sensor_features in the hourly trees
     "B7_sens_sea": ({"sea_distance": True}, "trees"),
     "B8_sim": ({}, "trees"),                               # simulated_sensor in the hourly trees
+    "B8_sim_q": ({}, "trees", "", dict(sim="q")),          # and in the hourly network
+    "B8_sim_qg": ({}, "trees", "", dict(sim="qg")),        # and in both networks
     "C2": ({"poisson_features": True}, "trees"),
     "C1_neural3": ({}, "trees", "", dict(qs=[(0, 0), (1, 0), (2, 0)])),
     "C1_lgb2": ({}, "trees", "", dict(ps=[0, 1])),
@@ -151,7 +170,7 @@ def run(names):
             params, what, avg, src = VARIANTS[n] + ("", {})[len(VARIANTS[n]) - 2:]
             t = time.time()
             P = [hourly_outputs(i, "p", dtr, htr, hte, s) for s in src.get("ps", [0])]
-            Q = [hourly_outputs(i, "q", dtr, htr, hte, s, l) for s, l in src.get("qs", [(0, 0)])]
+            Q = [hourly_outputs(i, "q", dtr, htr, hte, s, l, "q" in src.get("sim", "")) for s, l in src.get("qs", [(0, 0)])]
             test = lambda A, full: np.mean([a[1].mean(0) if full else a[1][0] for a in A], axis=0)
             d = stack(dtr, htr, np.mean([a[0] for a in P], axis=0), np.mean([a[0] for a in Q], axis=0))
             e = stack(dte, hte, test(P, "p" in avg), test(Q, "q" in avg))
@@ -176,7 +195,7 @@ def run(names):
             S = [np.clip(b.predict(X), 0, 24) for b in m.daily_models_ + m.daily_fold_models_]
             proba = np.zeros((len(X), 25)); proba[:, dist.classes_.astype(int)] = dist.predict_proba(X)
             o = e[K].assign(fold=i, truth=e.dh.values, main=np.mean(S, 0), distribution=M._median_duration(np.arange(25), proba),
-                            direct_gru=ref["g"], p_sum=e.p_sum.values, q_sum=e.q_sum.values)
+                            direct_gru=direct_sim(i, dtr, htr, dte, hte, ref) if "g" in src.get("sim", "") else ref["g"], p_sum=e.p_sum.values, q_sum=e.q_sum.values)
             for j in range(25):
                 o[f"c{j}"] = proba[:, j].astype(np.float32)
             V = o[["main", "distribution", "direct_gru"]].values

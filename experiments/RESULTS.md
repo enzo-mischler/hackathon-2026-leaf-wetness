@@ -11,3 +11,23 @@ Le modèle par défaut de la branche redonne exactement la v4 (échantillon du k
 |---|---|---|---|---|---|---|---|---|
 | B3 Poids égal par climat | `station_weights` | – | – | – | – | – | écartée | climat lu sur la carte du sujet : 12 stations témoins justes sur 14, classes rares portées par 1 ou 2 stations douteuses |
 | D1 Validation adversariale | – | – | – | – | – | – | non lancée | entraînerait un classifieur sur les entrées de 2024/2026, réservées au calcul des prédictions (sujet, section 5) |
+| A2 Médiane des trois modèles | `blend="median"` | 2.369 | +0.0086 ± 0.0033 | 2.901 | −0.0101 | nul | rejetée | calculé sur les prédictions de la v4 |
+| A4 Deux seuils (< 0,3 h → 0 ; > 23 h → 24) | `snap_low`, `snap_high` | 2.356 | −0.0043 ± 0.0007 | 2.909 | −0.0026 | nul | **gardée** | soumis le 16/12 : 2,42764 contre 2,43192 |
+| Phénomènes Météo-France (brouillard, brume, gelée, verglas, orage, grêle, neige) | – | – | +0.026 ± 0.012 | – | +0.009 | – | rejetée | correcteur sur la v4 ; rosée et humectation jamais lues |
+| État du capteur deviné (mer, saison, météo, autres instruments) | – | – | +0.002 ± 0.002 | – | +0.003 | – | rejetée | état connu : −0,157 h, mais imprévisible sur une station inconnue (AUC 0,66 à 0,69) |
+
+## Capteur résistif simulé : banc allégé
+
+Arbres horaires réduits (35 % des heures depuis 2018), erreur sur la somme des 24 heures, station évaluée exclue.
+Ce ne sont pas des effets sur le score final. Moyenne de trois découpages des stations (3, 11, 12), erreur type environ 0,02 h
+(`sensor_calibration.py`, `sensor_controls.py`).
+
+| Version | Effet (h) | Stations améliorées |
+|---|---|---|
+| Simple, constantes fixées d'avance | −0,074 | 24 à 27 / 35 |
+| Calibrée sur les autres stations | −0,070 | 26 à 28 / 35 |
+| Trois calibrées | −0,068 | 26 à 27 / 35 |
+| Simple + calibrée | −0,091 | 27 à 29 / 35 |
+| Contrôle : sans ions (eau et gel) | −0,002 | 17 à 22 / 35 |
+| Contrôle : même sel partout | −0,028 | 30 à 31 / 35 |
+| Contrôle : distances à la mer mélangées | +0,003 (de −0,005 à +0,012) | 15 à 22 / 35 |
