@@ -20,6 +20,7 @@ Le modèle par défaut de la branche redonne exactement la v4 (échantillon du k
 | A3 Mélange appris (LightGBM) | – | 2.376 | +0.0174 ± 0.0052 | 2.924 | +0.0137 | nul | rejetée | |
 | **B8 Capteur résistif simulé, arbres horaires** | `simulated_sensor=True` | 2.340 | **−0.0181 ± 0.0074** (22/35) | 2.902 | −0.0083 ± 0.0053 | à mesurer | **gardée** | avec A4 : −0.0225 ± 0.0075 (24/35), toutes années −0.0109 ± 0.0054 |
 | B8 Capteur simulé aussi dans le réseau horaire | `simulated_networks=True` | 2.333 | −0.0256 (dont −0.0075 ± 0.0035 de plus que les arbres seuls) | 2.903 | +0.0009 de plus | +1 h pour 5 groupes | rejetée | sous la barre de 0,01 h fixée le 16/12 |
+| B9 Nettoyage des étiquettes aussi dans les arbres horaires (avec capteur simulé) | `hourly_cleaning="trees"` | 2.330 (avec seuils) | −0.0064 ± 0.0049 de plus que B8 + A4 (23/35) | 2.902 | +0.0032 ± 0.0052 | une seconde passe d'arbres horaires | rejetée | −0,24 h sur le banc allégé, mais le modèle du jour corrigeait déjà ce biais |
 
 ## Capteur résistif simulé : banc allégé
 
