@@ -42,6 +42,7 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
                                      rain inland, in winter)
     sensor_features                  distance to the sea and rain event in the hourly tree model
     simulated_sensor                 output of a simulated resistive sensor in the hourly tree model
+    calibrated_sensor                a second simulated sensor, its constants chosen on the training stations
     simulated_networks               the two networks also read the simulated sensor
     station_weights                  {station_id: weight}, multiplies the weight of the training days
     daily_params                     replaces some parameters of the main daily model
@@ -151,7 +152,8 @@ class Model:
                  zero_threshold=None, full_threshold=None, snap_low=None, snap_high=None, blend="mean",
                  fold_average=(), use_location=True, station_weights=None, daily_params=None, monotone=False,
                  hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0,
-                 sea_distance=False, sensor_features=False, simulated_sensor=False, simulated_networks=False):
+                 sea_distance=False, sensor_features=False, simulated_sensor=False, simulated_networks=False,
+                 calibrated_sensor=False):
         self.hourly_features = hourly_features      # daily aggregates of the hourly files
         self.hourly_stacking = hourly_stacking      # contribution 1
         self.neural_hourly = neural_hourly          # contribution 2
@@ -177,7 +179,7 @@ class Model:
         self.hourly_seeds, self.neural_seeds = hourly_seeds, neural_seeds
         self.neural_daily_loss, self.sea_distance = neural_daily_loss, sea_distance
         self.sensor_features, self.simulated_sensor = sensor_features, simulated_sensor
-        self.simulated_networks = simulated_networks
+        self.simulated_networks, self.calibrated_sensor = simulated_networks, calibrated_sensor
         self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
@@ -187,11 +189,16 @@ class Model:
         st = F.read_stations(folder)
         ht = F.hourly_table(F.read_hourly(folder), st if self.physical_features else None) if need_hourly else None
         agg = F.daily_from_hourly(ht) if need_hourly else None
+        return F.daily_table(F.read_daily(folder), st, agg), self.add_sensor(ht, st)
+
+    def add_sensor(self, ht, st):
+        """Simulated sensors, added to the hourly table (also called by scripts/cv.py)."""
+        self.stations_ = st
         if self.sensor_features:
             ht = F.sensor_features(ht, st)
         if self.simulated_sensor:
             ht = F.simulated_sensor(ht, st)
-        return F.daily_table(F.read_daily(folder), st, agg), ht
+        return ht
 
     def _network_table(self, ht):
         return ht if self.simulated_networks else ht.drop(columns=neural.SIMULATED, errors="ignore")
@@ -214,6 +221,9 @@ class Model:
 
     def fit_tables(self, d, ht):
         """Training from the tables built by features.py (used directly by scripts/cv.py)."""
+        if self.calibrated_sensor:
+            self.sensor_setting_ = F.calibrate_sensor(ht, self.stations_)
+            ht = F.calibrated_sensor(ht, self.stations_, self.sensor_setting_)
         d, folds = self._fit_hourly(d, ht)
         y, w, keep = self._fit_cleaning(d, folds)
         self._fit_trees(d, y, w, keep, folds)
@@ -350,6 +360,8 @@ class Model:
 
     def predict_tables(self, d, ht):
         d = d.reset_index(drop=True)
+        if self.calibrated_sensor:
+            ht = F.calibrated_sensor(ht, self.stations_, self.sensor_setting_)
         if self.hourly_stacking:
             ms = self.hourly_models_ + (self.hourly_fold_models_ if "hourly" in self.fold_average else [])
             p = np.mean([m.predict(ht[self.hourly_cols_]) for m in ms], axis=0)

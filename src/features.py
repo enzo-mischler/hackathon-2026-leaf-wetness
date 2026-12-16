@@ -382,6 +382,88 @@ def simulated_sensor(ht, stations):
     return ht.join(pd.concat(parts))
 
 
+SENSOR_PARAMETERS = ("dry", "dsalt", "scale", "rion", "rsalt", "dec", "rinse", "cap", "dew", "wind", "evap")
+
+
+def _sensor_sets(n=95, seed=0):
+    """Random settings of the simulated sensor, in wide ranges around the constants of simulated_sensor."""
+    rng = np.random.RandomState(seed)
+    log = lambda a, b: np.exp(rng.uniform(np.log(a), np.log(b), n + 1))
+    P = dict(dry=log(.0003, .006), dsalt=log(.5, 12), scale=log(20, 150), rion=log(.03, .6), rsalt=log(.1, 2.5),
+             dec=rng.uniform(0, 1.2, n + 1), rinse=log(.05, 2), cap=log(.1, 1), dew=log(.3, 3),
+             wind=rng.uniform(0, 1.5, n + 1), evap=log(.3, 2))
+    return pd.DataFrame(P).iloc[1:].reset_index(drop=True)
+
+
+def _simulate(ht, stations, sets):
+    """Same equations as simulated_sensor, with free constants and an effect of the wind on the dry
+    deposition. All the stations and all the settings at once. Yields (ion, film, log current) per setting."""
+    sea = pd.Series(sea_distance(stations.latitude, stations.longitude), stations.station_id.values)
+    rows = [g.index.values for _, g in ht.groupby("station_id", sort=False)]
+    D = np.array([sea.get(ht.station_id.iloc[r[0]], 200) for r in rows], np.float32)
+
+    def wide(v, fill):
+        a = np.full((max(map(len, rows)), len(rows)), fill, np.float32)
+        for j, r in enumerate(rows):
+            a[:len(r), j] = v[r]
+        return a
+
+    rr, le = wide(ht.rr.fillna(0).values, 0), wide(ht.le_pm.fillna(0).values * 3600 / 2.45e6, 0)
+    temp, wind = wide(ht.i5.fillna(ht.t).fillna(10).values, 10), wide(ht.vx.fillna(3).values, 3)
+    P = {k: sets[k].values.astype(np.float32)[:, None] for k in SENSOR_PARAMETERS}
+    salt = np.exp(-D[None] / P["scale"])
+    q, w = np.full(salt.shape, 0.5, np.float32), np.zeros(salt.shape, np.float32)
+    event = np.zeros(len(rows), np.float32)
+    ion, film = np.empty((len(rr),) + salt.shape, np.float32), np.empty((len(rr),) + salt.shape, np.float32)
+    for k in range(len(rr)):
+        r, e = rr[k], le[k]
+        event = np.where(r > 0, event + r, 0)
+        q = (q + P["dry"] * (1 + P["dsalt"] * salt) * (wind[k] / 3) ** P["wind"]
+             + r * P["rion"] * (1 + P["rsalt"] * salt) / (1 + event / 2) ** P["dec"]) * np.exp(-P["rinse"] * r)
+        w = np.minimum(w + r + P["dew"] * np.maximum(-e, 0), P["cap"])
+        ion[k], film[k] = q, w
+        w = np.maximum(w - P["evap"] * np.maximum(e, 0), 0)
+    frost = np.clip(1 + 0.02 * (temp - 25), 0.2, None) * np.where(temp < 0, np.exp(np.maximum(temp, -6)), 1)
+    for m in range(len(sets)):
+        out = np.empty((3, len(ht)), np.float32)
+        for j, r in enumerate(rows):
+            n = len(r)
+            i, f = ion[:n, m, j], film[:n, m, j]
+            out[:, r] = i, f, np.log(i * f * frost[:n, j] + 1e-4)
+        yield out
+
+
+def calibrate_sensor(ht, stations):
+    """Setting of the simulated sensor whose current best predicts the measured wet fraction on the humid
+    hours of the training stations (cross-entropy of a 25-class histogram, station by station left out)."""
+    use = np.isfinite(ht.h.values) & ((ht.rr.fillna(0) >= 0.2) | (ht.u >= 90)).values \
+        & ~ht.station_id.str.startswith("97").values
+    if (use & (ht.date >= "2018").values).any():
+        use &= (ht.date >= "2018").values
+    use &= np.random.RandomState(1).rand(len(ht)) < 0.3
+    sets = _sensor_sets()
+    y, s = ht.h.values[use], pd.factorize(ht.station_id.values[use])[0]
+    if len(y) < 1000 or s.max() < 1:
+        return sets.iloc[0].to_dict()
+    score = []
+    for a in range(0, len(sets), 8):
+        for _, _, g in _simulate(ht, stations, sets.iloc[a:a + 8]):
+            x = g[use]
+            b = np.searchsorted(np.quantile(x, np.linspace(0, 1, 26)[1:-1]), x)
+            C = np.zeros((s.max() + 1, 25, 2))
+            np.add.at(C, (s, b, 0), y)
+            np.add.at(C, (s, b, 1), 1 - y)
+            p = (C.sum(0) - C + 1) / ((C.sum(0) - C).sum(2, keepdims=True) + 2)
+            score.append((-(C * np.log(p)).sum((1, 2)) / C.sum((1, 2))).mean())
+    return sets.iloc[int(np.argmin(score))].to_dict()
+
+
+def calibrated_sensor(ht, stations, setting):
+    """Second simulated sensor, with the constants returned by calibrate_sensor."""
+    out = next(_simulate(ht, stations, pd.DataFrame([setting])))
+    return ht.join(pd.DataFrame(out.T, index=ht.index, columns=["cal_ion", "cal_film", "cal_current"]))
+
+
 NOT_FEATURES = ("station_id", "date", "date_j", "dh", "name")
 
 

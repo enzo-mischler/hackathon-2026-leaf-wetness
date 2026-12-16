@@ -49,7 +49,8 @@ def path(i, name):
 def hourly_outputs(i, kind, dtr, htr, hte, seed=0, lam=0.0, sim=False):
     """Predictions of one hourly model: out-of-fold on the training stations, and of each model
     (complete one first, then the five fold models) on the held-out stations."""
-    kind_ = kind + ("sens" if kind == "p" and "sea" in htr else "") + ("sim" if kind == "p" and "sim_ion" in htr else "")
+    kind_ = kind + ("sens" if kind == "p" and "sea" in htr else "") + ("sim" if kind == "p" and "sim_ion" in htr else "") \
+        + ("cal" if kind == "p" and "cal_ion" in htr else "")
     if kind == "q":
         kind_ += "sim" if sim else ""
         if not sim:
@@ -153,6 +154,9 @@ VARIANTS = {
     "B8_sim": ({}, "trees"),                               # simulated_sensor in the hourly trees
     "B8_sim_q": ({}, "trees", "", dict(sim="q")),          # and in the hourly network
     "B8_sim_qg": ({}, "trees", "", dict(sim="qg")),        # and in both networks
+    "B8_sim2": ({}, "trees"),                              # two simulated sensors in the hourly trees
+    "B8_sim2_q": ({}, "trees", "", dict(sim="q")),
+    "B8_sim2_qg": ({}, "trees", "", dict(sim="qg")),
     "C2": ({"poisson_features": True}, "trees"),
     "C1_neural3": ({}, "trees", "", dict(qs=[(0, 0), (1, 0), (2, 0)])),
     "C1_lgb2": ({}, "trees", "", dict(ps=[0, 1])),
@@ -166,6 +170,11 @@ def run(names):
     out = {n: [] for n in names}
     for i, dtr, htr, dte, hte in tables():
         ref = pickle.load(open(path(i, "ref.pkl"), "rb"))
+        if any("sim2" in n for n in names):      # second simulated sensor, calibrated without the held-out stations
+            st = F.read_stations(TRAIN)
+            c = F.calibrate_sensor(htr, st)
+            print(f"fold {i} setting", {k: round(float(v), 4) for k, v in c.items()}, flush=True)
+            htr, hte = F.calibrated_sensor(htr, st, c), F.calibrated_sensor(hte, st, c)
         for n in names:
             params, what, avg, src = VARIANTS[n] + ("", {})[len(VARIANTS[n]) - 2:]
             t = time.time()
