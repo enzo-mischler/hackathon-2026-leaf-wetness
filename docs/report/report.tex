@@ -251,34 +251,37 @@ different days. The blend improves v3 on 29 of the 35 mainland stations.
 
 \subsection*{Ablation study}
 
-Each contribution is a boolean parameter of \code{Model}. Table~\ref{tab:ablation} measures each
-element against the version in which it was introduced. The hourly level brings the largest gain, then the neural
-hourly model. The physical variables, the weighting and the blend each bring about 0.02~h on the years close
-to the test; for the blend, the paired difference between stations is $-0.020 \pm 0.006$~h (standard error), and
-most of it comes from the direct network.
+Each element is a boolean parameter of \code{Model}. Table~\ref{tab:ablation} removes one element at a time
+from the final model (v4) and repeats the whole cross-validation. On 2021--2025, removing one of the two hourly models costs about 0.03~h, even though the other one partly
+compensates for it. Removing both costs 0.13~h: the hourly level is the core of the model. Removing the blend
+costs 0.017~h, and removing the three contributions 0.20~h.
+The recent-year weighting and the label cleaning help on the recent years but hurt on all years: we kept
+them because the test years are 2024 and 2026. The daily aggregates of the hourly data (\code{hourly\_features})
+no longer bring anything once the hourly models are there.
 
 \begin{table}[h]
 \centering\small
-\begin{tabular}{llccc}
+\begin{tabular}{lcccc}
 \toprule
-Element removed & Reference & With & Without & Effect \\
+ & \multicolumn{2}{c}{2021--2025} & \multicolumn{2}{c}{All years} \\
+Element removed & MAE & Effect & MAE & Effect \\
 \midrule
-\multicolumn{5}{l}{\emph{All years}} \\
-\code{hourly\_stacking} (contribution 1) & v1 & \maeNoNeural & \maeNoStacking & \diffNoStacking \\
-\code{neural\_hourly} (contribution 2) & v2 & \maeVtwo & \maeNoNeural & \diffNoNeural \\
-\code{label\_cleaning} & v1 & \maeNoNeural & \maeNoCleaning & \diffNoCleaning \\
-\code{hourly\_features} & v1 & \maeNoNeural & \maeNoFeatures & \diffNoFeatures \\
+None (v4) & 2.360 & & 2.911 & \\
 \midrule
-\multicolumn{5}{l}{\emph{2021--2025}} \\
-\code{physical\_features} & v3 & 2.381 & 2.401 & $+0.020$ \\
-\code{recent\_weighting} & v3 & 2.381 & 2.398 & $+0.017$ \\
-blend and second seed (contribution 3) & v4 & 2.361 & 2.381 & $+0.020$ \\
-\quad \code{direct\_gru} only & v4 & 2.361 & 2.377 & $+0.016$ \\
-\quad \code{distribution\_model} only & v4 & 2.361 & 2.357 & $-0.004$ \\
+\code{hourly\_stacking} (contribution 1) & 2.395 & $+0.035 \pm 0.008$ & 2.951 & $+0.040$ \\
+\code{neural\_hourly} (contribution 2) & 2.387 & $+0.027 \pm 0.006$ & 2.950 & $+0.039$ \\
+\code{direct\_gru} and \code{distribution\_model} (contribution 3) & 2.377 & $+0.017 \pm 0.005$ & 2.916 & $+0.005$ \\
+Whole hourly level (contributions 1 and 2) & 2.492 & $+0.132 \pm 0.010$ & 3.072 & $+0.161$ \\
+The three contributions & 2.564 & $+0.204 \pm 0.013$ & 3.134 & $+0.222$ \\
+\midrule
+\code{label\_cleaning} & 2.390 & $+0.030 \pm 0.014$ & 2.883 & $-0.029$ \\
+\code{recent\_weighting} & 2.384 & $+0.024 \pm 0.011$ & 2.864 & $-0.048$ \\
+\code{physical\_features} & 2.376 & $+0.016 \pm 0.004$ & 2.922 & $+0.011$ \\
+\code{hourly\_features} & 2.357 & $-0.003 \pm 0.002$ & 2.905 & $-0.007$ \\
 \bottomrule
 \end{tabular}
-\caption{Ablation study, cross-validated MAE (h) on unseen mainland stations. A positive effect means that
-the element helps. On all years, the distribution model helps ($+0.008$~h), so we kept it.}
+\caption{Ablation study of v4: cross-validated MAE (h), mean of the 35 mainland stations, never seen in training.
+A positive effect means that the element helps ($\pm$ standard error of the paired difference between stations).}
 \label{tab:ablation}
 \end{table}
 
@@ -327,7 +330,7 @@ limit is what 39 stations can teach about an unknown sensor and site, not the si
 \item \textbf{Validation by station only.} The test years are also unseen years; a validation that
 holds out both stations and years would be closer to the competition.
 \item \textbf{Daily rain is shifted.} We found that the distributed daily rain runs from 6:00 to 6:00 the next day,
-whereas wetness runs from 0:00 to 24:00. The hourly rain we use is correctly dated; realigning the daily one is being tested.
+whereas wetness runs from 0:00 to 24:00. The hourly rain we use is correctly dated; realigning the daily one changes nothing ($+0.002 \pm 0.001$~h).
 \end{itemize}
 
 \section{Reproducibility, compliance and external data}

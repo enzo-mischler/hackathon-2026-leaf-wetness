@@ -98,14 +98,14 @@ class Model:
                  physical_features=True, recent_weighting=True,
                  distribution_model=True, direct_gru=True, daily_seeds=2, direct_seeds=2, old_weight=0.25, recent_from=2019,
                  n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1):
-        self.hourly_features = hourly_features      # contribution 1
-        self.hourly_stacking = hourly_stacking      # contribution 2
-        self.neural_hourly = neural_hourly          # contribution 3
-        self.label_cleaning = label_cleaning        # contribution 4
+        self.hourly_features = hourly_features      # daily aggregates of the hourly files
+        self.hourly_stacking = hourly_stacking      # contribution 1
+        self.neural_hourly = neural_hourly          # contribution 2
+        self.label_cleaning = label_cleaning        # sensor drift periods discarded
         self.physical_features = physical_features  # physics-based hourly variables (features.PHYSICAL)
         self.recent_weighting = recent_weighting    # training days before recent_from weigh old_weight
-        self.distribution_model = distribution_model  # median of a predicted distribution, in the average
-        self.direct_gru = direct_gru                # network of the daily duration, in the average
+        self.distribution_model = distribution_model  # contribution 3: median of a predicted distribution
+        self.direct_gru = direct_gru                # contribution 3: network of the daily duration
         self.daily_seeds = daily_seeds
         self.direct_seeds = direct_seeds
         self.old_weight = old_weight

@@ -76,7 +76,7 @@ L'humectation se joue à l'heure : la rosée se dépose la nuit, la pluie mouill
 du matin sèche. Une moyenne journalière efface tout cela. Or les fichiers horaires donnent aussi la part
 de chaque heure où la feuille est mouillée, et la somme des 24~heures redonne presque exactement
 \code{dh}. On apprend donc sur 3,3~millions d'heures. C'est l'idée qui rapporte le plus :
-sans cet étage, la v1 passe de 2,94 à 3,07~h.
+sans cet étage, la v1 passe de 2,94 à 3,07~h, et la v4 de 2,36 à 2,49~h sur 2021--2025.
 
 \subsection*{Modèle 1 : les arbres horaires (LightGBM)}
 \begin{itemize}
@@ -132,8 +132,8 @@ quatre autres.
 
 \textbf{Nettoyage des étiquettes.} Certains capteurs restent en panne pendant des mois. Quand une station
 s'écarte en moyenne de plus de 3~h, sur 31 jours, de ce que prédit un modèle appris sur les autres,
-on retire ces jours de l'entraînement, soit environ un quart des données. Le gain mesuré
-est faible (0,01~h), de l'ordre du bruit. Les données de validation et de test ne sont jamais nettoyées.
+on retire ces jours de l'entraînement, soit environ un quart des données. Dans la v4, cela
+rapporte 0,03~h sur 2021--2025, mais coûte autant sur l'ensemble des années. Les données de validation et de test ne sont jamais nettoyées.
 
 \section{Ce que change chaque version}
 
