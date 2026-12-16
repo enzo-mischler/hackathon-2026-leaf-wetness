@@ -33,6 +33,8 @@ def tables():
     d = F.daily_table(F.read_daily(TRAIN), st, F.daily_from_hourly(ht))
     fold = M._station_folds(d.station_id.values, 5, 1)
     hfold = ht.station_id.map(pd.Series(fold, index=d.station_id.values).groupby(level=0).first()).values
+    if any("sens" in n for n in sys.argv[2:]):
+        ht = F.sensor_features(ht, st)
     for i in range(5):
         yield (i, d[(fold != i) & d.dh.notna()].reset_index(drop=True), ht[hfold != i].reset_index(drop=True),
                d[fold == i].reset_index(drop=True), ht[hfold == i].reset_index(drop=True))
@@ -45,7 +47,8 @@ def path(i, name):
 def hourly_outputs(i, kind, dtr, htr, hte, seed=0, lam=0.0):
     """Predictions of one hourly model: out-of-fold on the training stations, and of each model
     (complete one first, then the five fold models) on the held-out stations."""
-    name = path(i, f"{kind}_s{seed}" + (f"_l{lam}" if lam else "") + ".npz")
+    kind_ = kind + ("sens" if kind == "p" and "sea" in htr else "")
+    name = path(i, f"{kind_}_s{seed}" + (f"_l{lam}" if lam else "") + ".npz")
     if os.path.exists(name):
         z = np.load(name); return z["oof"], z["test"]
     t = time.time()
@@ -126,6 +129,8 @@ VARIANTS = {
     "B5_mono": ({"daily_params": {"objective": "huber", "alpha": 1.0}, "monotone": True}, "main"),
     "B6_sea": ({"sea_distance": True}, "trees"),
     "B6_sea_only": ({"sea_distance": True, "use_location": False}, "trees"),
+    "B7_sens": ({}, "trees"),                              # sensor_features in the hourly trees
+    "B7_sens_sea": ({"sea_distance": True}, "trees"),
     "C2": ({"poisson_features": True}, "trees"),
     "C1_neural3": ({}, "trees", "", dict(qs=[(0, 0), (1, 0), (2, 0)])),
     "C1_lgb2": ({}, "trees", "", dict(ps=[0, 1])),

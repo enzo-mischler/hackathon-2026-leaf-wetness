@@ -40,6 +40,7 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
     use_location                     False: latitude, longitude and altitude removed
     sea_distance                     distance to the sea added to the daily table (the sensors miss more
                                      rain inland, in winter)
+    sensor_features                  distance to the sea and rain event in the hourly tree model
     station_weights                  {station_id: weight}, multiplies the weight of the training days
     daily_params                     replaces some parameters of the main daily model
     monotone                         monotone constraints in the main daily model
@@ -148,7 +149,7 @@ class Model:
                  zero_threshold=None, full_threshold=None, snap_low=None, snap_high=None, blend="mean",
                  fold_average=(), use_location=True, station_weights=None, daily_params=None, monotone=False,
                  hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0,
-                 sea_distance=False):
+                 sea_distance=False, sensor_features=False):
         self.hourly_features = hourly_features      # daily aggregates of the hourly files
         self.hourly_stacking = hourly_stacking      # contribution 1
         self.neural_hourly = neural_hourly          # contribution 2
@@ -173,6 +174,7 @@ class Model:
         self.monotone, self.poisson_features = monotone, poisson_features
         self.hourly_seeds, self.neural_seeds = hourly_seeds, neural_seeds
         self.neural_daily_loss, self.sea_distance = neural_daily_loss, sea_distance
+        self.sensor_features = sensor_features
         self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
@@ -182,6 +184,8 @@ class Model:
         st = F.read_stations(folder)
         ht = F.hourly_table(F.read_hourly(folder), st if self.physical_features else None) if need_hourly else None
         agg = F.daily_from_hourly(ht) if need_hourly else None
+        if self.sensor_features:
+            ht = F.sensor_features(ht, st)
         return F.daily_table(F.read_daily(folder), st, agg), ht
 
     def _daily_features(self, table):

@@ -335,11 +335,24 @@ COAST = [(51.05, 2.37), (50.73, 1.6), (50.2, 1.55), (49.93, 1.08), (49.76, 0.36)
 
 
 def sea_distance(lat, lon):
-    """Distance to the nearest point of COAST (km)."""
+    """Distance to the nearest point of COAST (km); the overseas stations are all near the sea."""
     la, lo = np.radians(np.asarray(lat, float))[:, None], np.radians(np.asarray(lon, float))[:, None]
     a, o = np.radians(np.array(COAST)).T
     h = np.sin((la - a) / 2) ** 2 + np.cos(la) * np.cos(a) * np.sin((lo - o) / 2) ** 2
-    return (12742 * np.arcsin(np.sqrt(h))).min(1).astype(np.float32)
+    return np.where(np.asarray(lon, float) < -10, 5, 12742 * np.arcsin(np.sqrt(h)).min(1)).astype(np.float32)
+
+
+def sensor_features(ht, stations):
+    """Hourly variables related to the purity of the water on a resistive sensor: distance to the sea,
+    number of hours and amount of rain since the beginning of the rain event, rain of the last 7 days."""
+    st = stations.set_index("station_id")
+    sea = pd.Series(sea_distance(st.latitude, st.longitude), st.index)
+    rr = ht.rr.fillna(0)
+    event = ((rr <= 0) | (ht.station_id != ht.station_id.shift())).cumsum()
+    return ht.assign(sea=ht.station_id.map(sea).astype(np.float32),
+                     rain_run=(rr > 0).groupby(event).cumsum().astype(np.float32),
+                     rain_event=rr.groupby(event).cumsum().astype(np.float32),
+                     rain_7d=rr.groupby(ht.station_id).transform(lambda x: x.rolling(168, min_periods=1).sum()).astype(np.float32))
 
 
 NOT_FEATURES = ("station_id", "date", "date_j", "dh", "name")
