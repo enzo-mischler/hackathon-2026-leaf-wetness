@@ -20,7 +20,7 @@
 
 \begin{center}
 {\Large\bfseries Comprendre nos modèles}\\[3pt]
-Note interne au groupe -- Hackathon 2026, durée d'humectation foliaire -- 15 décembre 2026
+Note interne au groupe -- Hackathon 2026, durée d'humectation foliaire -- 16 décembre 2026 (v4)
 \end{center}
 
 \section{L'essentiel}
@@ -56,19 +56,28 @@ de métropole, chacune prédite par un modèle qui ne l'a jamais vue.}
 
 \begin{figure}[h]
 \centering
-\begin{tikzpicture}[node distance=0.4cm and 0.6cm,
-  b/.style={draw=black!45,rounded corners=2pt,align=center,font=\footnotesize,minimum height=1.05cm,text width=3.5cm},
+\begin{tikzpicture}[
+  b/.style={draw=black!45,rounded corners=2pt,align=center,font=\footnotesize,minimum height=1.05cm,text width=3.1cm},
   c/.style={b,draw=blue!55!black,fill=blue!7},
   a/.style={-{Stealth[length=1.8mm]},semithick,black!70}]
-\node[b] (h) {Météo horaire\\(humidité, pluie, vent\dots)};
-\node[c,right=of h] (t) {\textbf{Arbres horaires}\\heure mouillée ?};
-\node[c,below=of t] (n) {\textbf{Réseau de neurones}\\heure mouillée ?};
-\node[c,right=of t] (j) {\textbf{Modèle du jour}\\durée \code{dh}, de 0 à 24 h};
-\node[b,below=of h] (d) {Météo du jour et voisins,\\saison, position};
-\draw[a] (h)--(t); \draw[a] (h.south east) -- (n.north west); \draw[a] (t)--(j); \draw[a] (n.east) -| (j.south);
-\draw[a] (d.south) -- ++(0,-0.35) -| ([xshift=8mm]j.south);
+\node[b] (h) at (0,0) {Météo horaire\\(humidité, pluie, vent\dots)};
+\node[b] (d) at (0,2.9) {Météo du jour et voisins,\\saison, position};
+\node[c] (t) at (4.3,1.45) {\textbf{1. Arbres horaires}\\heure mouillée ?};
+\node[c] (n) at (4.3,0) {\textbf{2. Réseau horaire}\\heure mouillée ?};
+\node[c] (m) at (8.8,2.2) {\textbf{3. Arbres du jour}\\erreur absolue};
+\node[c] (q) at (8.8,0.75) {\textbf{4. Arbres du jour}\\distribution};
+\node[c] (g) at (8.8,-1.45) {\textbf{5. Réseau direct}\\120 h de météo};
+\node[b,text width=2.3cm] (f) at (13.2,0.75) {\textbf{Moyenne}\\durée \code{dh},\\de 0 à 24 h};
+\coordinate (bus) at (6.55,0);
+\draw[a] (h.north) |- (t.west); \draw[a] (h)--(n); \draw[a] (h.south) |- (g.west);
+\draw[semithick,black!70] (d.east) -| (bus |- n.east);
+\draw[semithick,black!70] (t.east) -- (bus |- t.east); \draw[semithick,black!70] (n.east) -- (bus |- n.east);
+\draw[a] (bus |- m.west) -- (m.west); \draw[a] (bus |- q.west) -- (q.west);
+\draw[a] (m.east) -| node[pos=0.25,above,font=\footnotesize]{50 \%} (f.north);
+\draw[a] (q.east) -- node[above,font=\footnotesize]{30 \%} (f.west);
+\draw[a] (g.east) -| node[pos=0.25,above,font=\footnotesize]{20 \%} (f.south);
 \end{tikzpicture}
-\caption{Les deux étages jusqu'à la v3. En bleu, les modèles appris. La v4 ajoute deux modèles du jour (voir plus loin).}
+\caption{La v4. En bleu, les cinq modèles appris. La v3 s'arrêtait au modèle 3.}
 \end{figure}
 
 \subsection*{Pourquoi passer par l'heure ?}
@@ -105,15 +114,34 @@ d'environ 5 à 30~minutes sur un portable. La v4 complète prend 27~minutes sur 
 \textbf{Pourquoi garder les deux ?} Ils ne se trompent pas aux mêmes endroits. Sur un même banc
 d'essai rapide, on obtient 3,00~h avec les arbres, 2,98~h avec le réseau et 2,96~h avec les deux.
 
-\subsection*{Modèle 3 : le modèle du jour (LightGBM)}
+\subsection*{Modèle 3 : les arbres du jour (LightGBM), 50~\% de la moyenne}
 \begin{itemize}
 \item \textbf{Principe.} Encore des arbres, mais une ligne par jour. Il reçoit les prédictions des deux
-modèles horaires et 149 variables du jour.
+modèles horaires et 149 variables du jour. On moyenne deux entraînements, avec deux tirages aléatoires.
 \item \textbf{Pourquoi ne pas simplement additionner les 24 heures ?} La somme estime une
 \emph{moyenne}, alors que la MAE récompense la \emph{médiane}. Ce modèle est entraîné directement sur
 l'erreur absolue et corrige aussi les biais des deux autres : la somme brute du réseau donne
 3,18~h, contre 2,96~h après correction, sur le banc d'essai rapide.
 \end{itemize}
+
+\subsection*{Modèle 4 : les arbres de distribution (LightGBM), 30~\%}
+\begin{itemize}
+\item \textbf{Principe.} Mêmes données que le modèle 3, autre question : au lieu d'une seule durée, il donne
+la probabilité de chacune des 25 classes (jour sec, 0 à 1~h, 1 à 2~h, etc.). On retient la médiane.
+\item \textbf{Intérêt.} Il décrit bien les jours qui hésitent entre \og sec \fg{} et \og très mouillé \fg.
+\end{itemize}
+
+\subsection*{Modèle 5 : le réseau direct du jour, 20~\%}
+\begin{itemize}
+\item \textbf{Principe.} Même famille que le modèle 2 (convolutions et GRU bidirectionnel), mais il lit
+120~heures, de deux jours avant à deux jours après, et prédit directement \code{dh}. Il ne passe pas par
+l'étage horaire. On moyenne aussi deux entraînements.
+\item \textbf{Intérêt.} Seul, il est moins bon que les arbres. Mais il se trompe d'autres jours, et c'est
+lui qui apporte l'essentiel du gain de la moyenne.
+\end{itemize}
+
+\textbf{D'où viennent les poids 50/30/20 ?} Ce sont des valeurs rondes, proches des poids appris sur d'autres
+stations que celles évaluées. Si on désactive un modèle, les autres poids sont ajustés pour garder une somme de 100~\%.
 
 \begin{figure}[h]
 \centering
@@ -162,16 +190,45 @@ les récentes.
 modèle du jour, car l'erreur y est bien plus forte et le test porte sur 2024 et 2026. On gagne
 0,02~h sur 2021--2025 et on perd 0,17~h sur 2015--2018, qui ne sont pas dans le test.
 
-\textbf{v4 : la moyenne de trois modèles du jour.} Trois modèles qui se trompent différemment valent mieux
-qu'un seul :
+\textbf{v4 : la moyenne de trois modèles du jour.} Les modèles 4 et 5 s'ajoutent au modèle 3, désormais
+moyenné sur deux tirages. Gain : 0,020~h sur 2021--2025 (29 stations améliorées sur 35) et 0,011~h sur
+toutes les années.
+
+\section{Ce qu'apporte chaque élément de la v4}
+
+On retire un élément, on refait la validation, et on regarde de combien l'erreur augmente. Un \og + \fg{} veut donc dire
+que l'élément est utile.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Élément retiré & \shortstack{MAE\\2021--2025} & \shortstack{Effet\\2021--2025} & \shortstack{Effet\\toutes années} \\
+\midrule
+\emph{Aucun (v4 complète)} & \emph{2,360} & & \\
+Les trois contributions ensemble & 2,564 & $+0{,}204 \pm 0{,}013$ & $+0{,}222$ \\
+Tout l'étage horaire (contributions 1 et 2) & 2,492 & $+0{,}132 \pm 0{,}010$ & $+0{,}161$ \\
+\midrule
+Contribution 1 : arbres horaires & 2,395 & $+0{,}035 \pm 0{,}008$ & $+0{,}040$ \\
+Contribution 2 : réseau horaire & 2,387 & $+0{,}027 \pm 0{,}006$ & $+0{,}039$ \\
+Contribution 3 : modèles 4 et 5 & 2,377 & $+0{,}017 \pm 0{,}005$ & $+0{,}005$ \\
+\midrule
+Nettoyage des étiquettes & 2,390 & $+0{,}030 \pm 0{,}014$ & $-0{,}029$ \\
+Priorité aux années récentes & 2,384 & $+0{,}024 \pm 0{,}011$ & $-0{,}048$ \\
+Variables physiques & 2,376 & $+0{,}016 \pm 0{,}004$ & $+0{,}011$ \\
+Agrégats horaires du jour & 2,357 & $-0{,}003 \pm 0{,}002$ & $-0{,}007$ \\
+\bottomrule
+\end{tabular}
+\caption{Ablations de la v4, en heures par jour ($\pm$ erreur type entre les 35 stations).}
+\end{table}
+
 \begin{itemize}
-\item \textbf{50~\%} : le modèle du jour de la v3, moyenné sur deux tirages aléatoires ;
-\item \textbf{30~\%} : des arbres qui prédisent la probabilité de chaque durée, par tranches d'une heure ;
-on en prend la médiane ;
-\item \textbf{20~\%} : un second réseau qui lit 120~heures de météo et prédit directement la durée du jour.
+\item \textbf{Pourquoi 0,03~h seul, mais 0,13~h à deux ?} Si on retire un seul des deux modèles horaires, l'autre prend
+le relais. L'étage horaire ne disparaît que si on retire les deux.
+\item \textbf{Nettoyage et priorité aux années récentes : un pari.} Ils aident sur les années proches du test et
+coûtent sur les anciennes. Nous les gardons parce que le test porte sur 2024 et 2026.
+\item \textbf{Agrégats horaires : sans effet mesurable.} L'étage horaire apporte déjà cette information.
 \end{itemize}
-Gain : 0,020~h sur 2021--2025 (29 stations améliorées sur 35) et 0,011~h sur toutes les années. L'essentiel
-vient du réseau, pourtant moins bon que les arbres quand il est seul.
 
 \section{Ce que nous avons essayé sans le garder}
 
@@ -186,7 +243,8 @@ le modèle du kit. N'ajoute rien une fois combiné, l'étage horaire apprend dé
 XGBoost et CatBoost en plus de LightGBM & gain inférieur à 0,01~h \\
 Moyenne de trois réseaux, réseau plus riche & aucun gain utile une fois combinés au reste \\
 Données externes : humidité du sol, satellites, stations Météo-France & au mieux 0,003~h, dans le bruit ; jamais de mesure d'humectation externe \\
-Retirer les périodes où le capteur rate la pluie & 0,03 à 0,08~h de \emph{perte} : les stations évaluées ont aussi des pannes, le modèle doit apprendre avec \\
+Remplacer notre nettoyage par un tri sur la pluie que le capteur rate & 0,03 à 0,08~h de \emph{perte} : les stations évaluées ont sans doute aussi des pannes, le modèle doit apprendre avec \\
+Recaler la pluie du jour, cumulée de 6~h à 6~h et non de 0~h à 24~h & aucun gain : la pluie horaire, bien datée, suffit \\
 Transformer et autres réseaux, seuls & moins bons que nos arbres de 0,08 à 0,18~h \\
 Retirer la position des stations & légèrement moins bon \\
 \bottomrule
@@ -215,13 +273,13 @@ heures de pluie sont 15~\% des jours, mais 27~\% de l'erreur.
 Élément & Où, et comment le désactiver \\
 \midrule
 Variables horaires et journalières & \code{src/features.py}, \code{hourly\_features=False} (agrégats horaires du jour) \\
-Arbres horaires & \code{src/model.py}, \code{hourly\_stacking=False} \\
-Réseau de neurones & \code{src/neural.py}, \code{neural\_hourly=False} \\
+Arbres horaires (contribution 1) & \code{src/model.py}, \code{hourly\_stacking=False} \\
+Réseau horaire (contribution 2) & \code{src/neural.py}, \code{neural\_hourly=False} \\
 Nettoyage des étiquettes & \code{src/model.py}, \code{label\_cleaning=False} \\
 Variables physiques (v3) & \code{src/features.py}, \code{physical\_features=False} \\
 Priorité aux années récentes (v3) & \code{src/model.py}, \code{recent\_weighting=False} \\
-Distribution par classes (v4) & \code{src/model.py}, \code{distribution\_model=False} \\
-Réseau direct du jour (v4) & \code{src/direct.py}, \code{direct\_gru=False} \\
+Arbres de distribution (contribution 3) & \code{src/model.py}, \code{distribution\_model=False} \\
+Réseau direct du jour (contribution 3) & \code{src/direct.py}, \code{direct\_gru=False} \\
 \bottomrule
 \end{tabular}
 \end{center}
