@@ -115,6 +115,25 @@ Notation sur 40 : rapport + oral 20, classement 10, originalité 10.
 
 ## Sources de données externes
 
-| Fichier | URL exacte | Version |
-|---|---|---|
-| | | |
+Aucune : le modèle n'utilise que les données distribuées sur Kaggle (pas de fichier
+`external_data.md`). Les sources testées puis écartées (ERA5, SIM2, satellite, MODIS,
+Météo-France) sont listées dans le rapport.
+
+## Répartition des tâches
+
+À compléter par l'équipe (initiales). L'usage de l'IA générative est déclaré dans le rapport.
+
+| Tâche | Qui |
+|---|---|
+| Exploration des données, repérage des pannes de capteur | |
+| Variables horaires, physiques et table journalière | |
+| Nettoyage des étiquettes, pondération des années récentes | |
+| Contribution 1 : arbres horaires empilés | |
+| Contribution 2 : réseau horaire (CNN + GRU) | |
+| Contribution 3 : distribution, réseau direct, poids 50/30/20 | |
+| Simulateur de réservoir d'eau sur la feuille | Ethan |
+| Validation croisée par station et ablations | |
+| Modèles, données externes et variables testés puis écartés | |
+| Analyse de l'erreur, soumissions Kaggle | |
+| Rapport, figures, diapositives, note explicative | |
+| Recherche bibliographique, vérification des règles et des livrables | |
