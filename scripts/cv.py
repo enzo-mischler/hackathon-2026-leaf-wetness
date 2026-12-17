@@ -31,6 +31,9 @@ def main():
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--params", default="{}")
+    ap.add_argument("--hide-years", type=int, nargs="*", default=[],
+                    help="years removed from the training of every fold, and the only ones evaluated: "
+                         "unseen stations in unseen years, as in the competition")
     ap.add_argument("--out")
     a = ap.parse_args()
     params = json.loads(a.params)
@@ -49,9 +52,14 @@ def main():
         t1 = time.time()
         m = Model(**params)
         m.stations_ = st      # coordinates only
-        m.fit_tables(d[fold != i], ht[hfold != i].reset_index(drop=True))
-        p = m.predict_tables(d[fold == i], ht[hfold == i].reset_index(drop=True))
-        p["truth"] = d.dh.values[fold == i]
+        tr, htr = fold != i, hfold != i
+        te, hte = fold == i, hfold == i
+        if a.hide_years:
+            y, hy = d.date.dt.year.isin(a.hide_years).values, ht.date.dt.year.isin(a.hide_years).values
+            tr, htr, te, hte = tr & ~y, htr & ~hy, te & y, hte & hy
+        m.fit_tables(d[tr], ht[htr].reset_index(drop=True))
+        p = m.predict_tables(d[te], ht[hte].reset_index(drop=True))
+        p["truth"] = d.dh.values[te]
         p = pd.concat([p, m.parts_], axis=1)      # predictions of each model of the final average
         parts.append(p)
         e = (p.dh - p.truth).abs()

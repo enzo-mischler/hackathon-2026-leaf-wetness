@@ -55,7 +55,8 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
     station_context                  the daily models also read the neighbouring days, the level of the humidity
                                      sensor of the station (features.station_context), and a second set of
                                      hourly predictions (trees trained without the discarded days, network
-                                     that reads the simulated sensor); needs simulated_sensor
+                                     that reads the simulated sensor, or with another
+                                     random seed when simulated_sensor is False)
     neural_daily_loss                weight of the error on the daily sum in the loss of neural.py
 """
 import os
@@ -272,7 +273,8 @@ class Model:
         d2, _ = self._fit_hourly(d0, self._clean_hours(ht, d, keep), network=False, previous=d[k + q])
         self.second_models_, (self.hourly_models_, self.hourly_fold_models_) = self.hourly_models_, first
         plain = self.neural_dir_
-        network = self._fit_network(d, folds, ht)
+        # without the simulated sensor, the second network only differs by its random seed
+        network = self._fit_network(d, folds, ht, 0 if self.simulated_sensor else 1)
         self.neural_dir_, self.sensor_dir_ = plain, self.neural_dir_
         return self._join_context(d.drop(columns=p + q), d[k + p], network, d2[k + p + q])
 
@@ -309,7 +311,7 @@ class Model:
             d = d.merge(self._fit_network(d, folds, self._network_table(ht)), on=["station_id", "date"], how="left")
         return self._add_options(d), folds
 
-    def _fit_network(self, d, folds, ht):
+    def _fit_network(self, d, folds, ht, seed=0):
         """Trains the hourly network (neural_dir_). Returns its daily variables, out of fold."""
         self.neural_dir_ = tempfile.mkdtemp(prefix="leafwet_neural_")
         Xn, Yn, keys = neural.build_windows(ht)
@@ -317,7 +319,7 @@ class Model:
         np.save(os.path.join(self.neural_dir_, "X.npy"), Xn)
         np.save(os.path.join(self.neural_dir_, "Y.npy"), Yn)
         np.save(os.path.join(self.neural_dir_, "fold.npy"), nfold.fillna(-1).values.astype(int))
-        np.save(os.path.join(self.neural_dir_, "seed.npy"), np.array(self.seed))
+        np.save(os.path.join(self.neural_dir_, "seed.npy"), np.array(self.seed + seed))
         np.save(os.path.join(self.neural_dir_, "conf.npy"), np.array([self.neural_seeds, self.neural_daily_loss]))
         del Xn, Yn
         neural.run_worker("train", self.neural_dir_)

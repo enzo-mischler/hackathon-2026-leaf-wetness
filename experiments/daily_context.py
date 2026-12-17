@@ -114,6 +114,7 @@ VARIANTS.update({"all_sim": (ALL + ("sd_",), .25, 2019), "all_side": (ALL + ("c2
                  "all_col": (ALL, .25, 2019, dict(colsample_bytree=.15, n_estimators=1000))})
 
 if __name__ == "__main__":
+    HIDE = [int(x) for x in os.environ.get("HIDE", "").split(",") if x]      # years hidden from the daily models
     out = {n: [] for n in sys.argv[1:]}
     for i, d, e, ref in (frames2 if any(len(VARIANTS[n][0]) > 1 for n in out) else frames)():
         yr = d.date.dt.year.values
@@ -123,7 +124,7 @@ if __name__ == "__main__":
             cols = [c for c in d if c in ref["cols"] or (extra and c.startswith(extra))]
             m = M.Model(n_jobs=B.N_JOBS, daily_params=more[0] if more else None); m.daily_cols_ = cols
             w = np.where(yr >= since, 1., old)
-            m._fit_trees(d, d.dh.values, w, ref["keep"] & (w > 0), np.zeros(len(d), int))
+            m._fit_trees(d, d.dh.values, w, ref["keep"] & (w > 0) & ~np.isin(yr, HIDE), np.zeros(len(d), int))
             X = e[cols]
             main = np.mean([np.clip(b.predict(X), 0, 24) for b in m.daily_models_], 0)
             p = np.zeros((len(X), 25)); p[:, m.distribution_model_.classes_.astype(int)] = m.distribution_model_.predict_proba(X)
@@ -133,4 +134,4 @@ if __name__ == "__main__":
             out[n].append(o); print(f"fold {i} {n}: {(o.dh - o.truth).abs().mean():.4f} ({time.time() - t:.0f} s)", flush=True)
         del d, e; gc.collect()
     for n in out:
-        pd.concat(out[n]).dropna(subset=["truth"]).to_parquet(os.path.join(B.OUT, f"oof_ctx_{n}.parquet"))
+        pd.concat(out[n]).dropna(subset=["truth"]).to_parquet(os.path.join(B.OUT, f"oof_ctx_{n}{'_hide' if HIDE else ''}.parquet"))
