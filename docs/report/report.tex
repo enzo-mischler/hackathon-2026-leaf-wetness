@@ -365,7 +365,7 @@ as good as the kit baseline, but adds nothing to the stacked model.
 limit is what 39 stations can teach about an unknown sensor and site, not the size of the model.
 \item \textbf{Validation must hold out years too.} Holding out stations only made v5 and v6 look better than they are on
 Kaggle. Stations and years should be hidden together from the start.
-\item \textbf{Sensor hypothesis.} Measuring the conductivity of the rain, or knowing the replacement dates, would test it.
+\item \textbf{Sensor hypothesis.} Measuring the conductivity of the rain, or the replacement dates, would test it.
 \item \textbf{Daily rain is shifted.} We found, and INRAE confirmed, that the daily rain runs from 6:00 to 6:00 the next day,
 whereas wetness runs from 0:00 to 24:00. Realigning it changes nothing ($+0.002 \pm 0.001$~h), as the hourly rain is correctly dated.
 \end{itemize}
@@ -390,17 +390,16 @@ the simulated sensor; no parameter was tuned on them.
 \end{itemize}
 
 \section{Declaration of the use of generative AI}
-
-One tool was used throughout: Claude Code (Anthropic, model Claude Fable 5.2).
 \begin{itemize}\setlength{\itemsep}{0pt}
-\item \textbf{Code.} The code was produced by Claude: data preparation, models, cross-validation, figures.
-\item \textbf{Tests, training, writing.} Claude planned, launched and monitored the experiments and the training
-runs, and computed the results reported here. It also searched the literature and drafted this report and the slides.
-\item \textbf{Ideas.} The team set the directions, decided what to keep, to submit and to present, and chose the three
-contributions. The hourly model stacked in the daily model was in the design written by a team member on the first day,
-and Claude had started a similar one the same morning. Simulating the sensor came from the questions of the team
-on its state and its measuring principle; Claude proposed the equations. Weighting the recent years came from a
-series of variants proposed and tested by Claude, and was retained by the team.
+\item \textbf{Code, tests, training.} Claude Code (Anthropic, model Claude Fable 5.2) wrote the code from the team's instructions, proposed the structure of
+the neural networks, and planned, launched and monitored the experiments and the training runs.
+\item \textbf{Ideas.} The stacked hourly model was in the design written by a team member on the first day; Claude had started
+a similar one the same morning. The simulated sensor came from the team's questions on its state and measuring principle;
+Claude proposed the equations. The recent-year weighting came from variants proposed by Claude.
+\item \textbf{Literature, writing.} Claude Opus 5.5 found publications; the team read the selected papers itself. Claude
+drafted this report and the slides.
+\item \textbf{The team} chose the approach, the versions and the three contributions, decided what to keep, submit and
+present, checked the rules and the references, and reviewed the report.
 \end{itemize}
 
 {\small
@@ -408,7 +407,7 @@ series of variants proposed and tested by Claude, and was retained by the team.
 \bibitem{fp} Furusho-Percot C. \emph{et al.} (2025). French agroclimatic research network dataset. \emph{Data in Brief} 61, 111809.
 \bibitem{lgbm} Ke G. \emph{et al.} (2017). LightGBM: a highly efficient gradient boosting decision tree. \emph{NeurIPS}.
 \bibitem{mu} Monteith J.\,L., Unsworth M.\,H. (2013). \emph{Principles of Environmental Physics}, 4th ed. Academic Press.
-\bibitem{sentelhas2006} P.~C. Sentelhas et al. Evaluation of a Penman--Monteith approach to provide ``reference'' and crop canopy leaf wetness duration estimates. \emph{Agricultural and Forest Meteorology}, 141:105--117, 2006.
+\bibitem{sentelhas2006} Sentelhas P.\,C. \emph{et al.} (2006). Penman--Monteith estimates of leaf wetness duration. \emph{Agric. For. Meteorol.} 141, 105--117.
 \end{thebibliography}}
 
 \end{document}
