@@ -65,7 +65,9 @@ Les variantes rejetées seules se complètent. Choisi parmi 31 combinaisons : à
 ## Modèles du jour : contexte de la station (découpage 1, seuils des deux côtés)
 
 Effets contre la référence de la première ligne (`daily_context.py`). Contre la v4 avec seuils, la v6 gagne
-0,0425 ± 0,0100 h (28/35) sur 2021–2025 et 0,0330 ± 0,0080 h toutes années. Contrôle sur le découpage 2 en cours.
+0,0425 ± 0,0100 h (28/35) sur 2021–2025 et 0,0330 ± 0,0080 h toutes années.
+**Contrôle sur le découpage 2 (modèle complet réentraîné) : 2.311 contre 2.356, soit −0,0449 ± 0,0099 h (29/35) ; toutes années
+2.878 contre 2.907, −0,0286 ± 0,0071 h (27/35). v6 confirmée.** Entraînement final : 2 698 s (45 min) sur la T4.
 
 | Version | 2021–2025 | Effet | Toutes années | Effet |
 |---|---|---|---|---|
@@ -83,6 +85,17 @@ Effets contre la référence de la première ligne (`daily_context.py`). Contre 
 | `all` + ces trois groupes | 2.315 | −0.0143 ± 0.0075 | 2.868 | −0.0314 ± 0.0063 |
 | `all`, poids plein depuis 2021 | 2.312 | −0.0179 ± 0.0083 | 2.867 | −0.0329 ± 0.0063 |
 | `all`, apprentissage plus lent, arbres plus petits, ou moins de variables par arbre | 2.312 à 2.313 | −0.0163 à −0.0170 | 2.875 à 2.876 | −0.0232 à −0.0245 |
+
+## Réseau direct enrichi (découpage 1, arbres de la v6, poids 0,5 / 0,3 / 0,2)
+
+Effets contre la v6 (2.311 et 2.874). Rejeté : sous la barre de 0,01 h (`direct_context.py`).
+
+| Entrées ajoutées au réseau direct | Réseau seul, 2021–2025 | Ensemble, 2021–2025 | Toutes années |
+|---|---|---|---|
+| aucune (v6) | 2.420 | 2.311 | 2.874 |
+| capteur simulé | 2.382 | 2.307 (−0.004) | 2.871 |
+| + plafond du capteur d'humidité | 2.374 | 2.305 (−0.006) | 2.871 |
+| + prédictions horaires | 2.347 | 2.306 (−0.005) | 2.867 |
 
 ## Capteur résistif simulé : banc allégé
 
