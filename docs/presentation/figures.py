@@ -52,8 +52,10 @@ f.subplots_adjust(.11, .1, .98, .9); save(f, "panne_capteur")
 # 4. progression
 y0 = pd.read_parquet(f"{ROOT}/data/cache/train_daily.parquet", columns=["station_id", "date", "dh", "u9"]); y0 = metro(y0[y0.dh.notna()]); y0["y"] = y0.date.dt.year
 def base(p): z = y0.assign(err=(y0.dh - p).abs()); return mae(z), mae(z[z.y >= 2021])
-R = [("Toujours la médiane", *base(y0.dh.median())), ("Heures à plus de 90 % d'humidité", *base(y0.u9)), ("Modèle du kit", 3.47, 3.06)]
-for l, n in (("v1 : étage horaire à arbres", "cv_full"), ("v2 : + réseau de neurones", "cv_v2"), ("v3 : + physique, années récentes", "cv_v3"), ("v4 : + mélange de trois modèles", "cv_v4")): o = cv(n); R.append((l, mae(o), mae(o[o.y >= 2021])))
+# médiane et règle : valeurs du rapport (médiane apprise sans les stations validées) ; v4 à v6 : second découpage
+R = [("Toujours la médiane", 5.71, 5.81), ("Heures à plus de 90 % d'humidité", 4.06, 3.54), ("Modèle du kit", 3.47, 3.06)]
+for l, n in (("v1 : étage horaire à arbres", "cv_full"), ("v2 : + réseau de neurones", "cv_v2"), ("v3 : + physique, années récentes", "cv_v3") ): o = cv(n); R.append((l, mae(o), mae(o[o.y >= 2021])))
+R += [("v4 : + mélange de trois modèles", 2.907, 2.356), ("v5 : + capteur simulé", 2.898, 2.333), ("v6 : + contexte de la station", 2.878, 2.311)]
 for r in R: print(r)
 f, a = plt.subplots(figsize=(11.4, 4.5)); yy = np.arange(len(R))[::-1]
 for k, (l, al_, rc) in zip(yy, R):

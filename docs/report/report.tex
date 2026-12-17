@@ -52,8 +52,7 @@ We use only the distributed data: 39 training stations (35 in mainland France, 4
 
 \textbf{The daily target is the sum of an hourly one.} The hourly files contain the wet fraction of
 each hour (\code{h}, between 0 and 1). On days with 24 measured hours, its daily sum equals \code{dh}
-within 0.06~h for 97\% of the days (correlation 0.999). The hourly files therefore offer 24 times
-more labelled examples than the daily ones, with the inputs aligned hour by hour.
+within 0.06~h for 97\% of the days (correlation 0.999). The hourly files offer 24 times more labelled examples.
 
 \textbf{The target is far from Gaussian.} A third of the station-days are below one hour of wetness
 and a few percent are wet all day (Figure~\ref{fig:data}, left). Since the metric is the MAE, the
@@ -61,7 +60,9 @@ best prediction is a conditional median, not a mean: we train the final model on
 
 \textbf{The sensors are unreliable for long periods.} Several stations report zero wetness for months
 in spite of rain and saturated air, then recover, sometimes at a different level
-(Figure~\ref{fig:data}, right). Such periods are measurement failures, not weather.
+(Figure~\ref{fig:data}, right). INRAE told us (personal communication, 17 December 2026) that the sensor lies flat,
+that it detects a drop because the drop lets an electric current through, and that it is replaced every two years;
+there is no summary of the failure dates.
 
 \begin{figure}[h]
 \centering
@@ -87,7 +88,7 @@ the raw inputs; the dew point $T_d$ and the dew-point depression $t-T_d$ (Magnus
 $\gamma=\ln(u/100)+17.625\,t/(243.04+t)$); the difference between
 air and near-ground temperature; values of humidity, rain, radiation and dew-point depression in the
 previous and following hours; rain accumulated over the last 3 to 24 hours; time since the last
-rain and until the next one; the length of the current run of humid hours and of dry hours; the hour
+rain and until the next one; the current run of humid or dry hours; the hour
 and the day of the year. Nine of them come from the physical models of leaf wetness
 \cite{sentelhas2006} (\code{physical\_features}): dew-point depression at the height of the sensor
 (unsheltered temperature at 50~cm minus dew point), clearness index carried into the night, estimated net
@@ -108,13 +109,11 @@ each station, the 31-day centred mean of its residuals tells how far the sensor 
 stations' model expects. Days where this drift exceeds 3~hours are discarded from the training set (about
 \discardedPct\% of the days). The evaluated labels are never cleaned.
 
-\textbf{Recent years} (\code{recent\_weighting}). Training days before 2019 have a weight of 0.25 in the
-daily models, because the sensors were less reliable then and the test years are recent.
-
 \section{Model}
 
-The final model (v4, \code{src/model.py}, Figure~\ref{fig:pipeline}) has two levels: two models of the
-hourly wet fraction, then three daily models whose predictions are averaged.
+The model presented here (v6, \code{src/model.py}, Figure~\ref{fig:pipeline}) has two levels: models of the
+hourly wet fraction, then three daily models whose predictions are averaged. It is our best version in
+cross-validation; Section~\ref{sec:results} also reports its public score, which is not our best.
 
 \begin{figure}[h]
 \centering
@@ -126,34 +125,41 @@ hourly wet fraction, then three daily models whose predictions are averaged.
 \node[b] (h) {Hourly files\\range filter,\\full timeline};
 \node[c,right=of h] (hm) {\textbf{Hourly models}\\trees + network\\(out-of-fold)};
 \node[b,right=of hm] (agg) {Daily summaries\\of the hourly\\predictions};
-\node[b,right=of agg] (m) {\textbf{Daily trees}\\absolute error (50\%)\\distribution (30\%)};
+\node[b,right=of agg] (m) {\textbf{Daily trees}\\abs. error (50\%)\\distribution (30\%)};
 \node[b,right=of m] (o) {Weighted average\\$\widehat{\mathrm{dh}}\in[0,24]$};
-\node[c,below=of hm] (cl) {\textbf{Direct network}\\120 h of inputs,\\daily loss (20\%)};
-\node[b,above=of agg] (d) {Daily files\\40 inputs, lags,\\calendar};
+\node[b,below=of hm] (cl) {\textbf{Direct network}\\120 h of inputs,\\daily loss (20\%)};
+\node[b,above=of agg] (d) {Daily files\\40 inputs, lags,\\calendar, context};
+\node[c,above=of hm] (sen) {\textbf{Simulated sensor}\\water film, ions,\\frost};
+\node[c,above=of o] (rec) {\textbf{Recent years}\\days before 2019\\weigh 0.25};
 \draw[a] (h)--(hm); \draw[a] (hm)--(agg); \draw[a] (agg)--(m); \draw[a] (m)--(o);
-\draw[a] (h.south) |- (cl.west); \draw[a] (cl.east) -| (o.south); \draw[a] (d.east) -| (m.north);
+\draw[a] (h.south) |- (cl.west); \draw[a] (cl.east) -| (o.south); \draw[a] (d.east) -| (m.north); \draw[a] (rec.west) -| (m.north);
+\draw[a] (h.north) |- (sen.west); \draw[a] (sen)--(hm);
 \end{tikzpicture}
-\caption{Pipeline of the final model. In blue, the original contributions, each of which can be disabled.}
+\caption{Pipeline of v6. In blue, the three original contributions, each of which can be disabled.}
 \label{fig:pipeline}
 \end{figure}
 
 \textbf{Hourly level, trees.} A LightGBM model~\cite{lgbm} predicts the wet fraction of each hour
-from the 64 hourly variables, with a cross-entropy loss (3.3~million hours). It learns the physics
-at the scale where it happens: dew forming on calm humid nights, leaves drying after sunrise,
-wetness persisting after rain.
+from the 64 hourly variables and the three outputs of the simulated sensor, with a cross-entropy loss (3.3~million
+hours). It learns the physics at the scale where it happens: dew on calm humid nights, drying after sunrise.
 
 \textbf{Hourly level, neural network.} A second model reads, for each station-day, the raw hourly
 inputs of the previous day, the day and the next day (72~hours, 11 variables plus the hour and the
 season) and predicts the 24 hourly wet fractions of the day at once. It is made of five 1D
 convolutions (dilations 1 to 8, 96 channels) followed by a bidirectional GRU, trained for 8 epochs
-with a cross-entropy loss. Unlike the trees, it builds its own temporal features and predicts the
-24 hours jointly.
+with a cross-entropy loss. Unlike the trees, it builds its own temporal features. Both hourly models are trained twice, and
+the daily models read both sets of predictions: in the second set, the trees do not see the discarded days and the
+network also reads the simulated sensor.
 
 \textbf{Daily level, absolute error (50\%).} The predictions of each hourly model are summarised per day (their sum, their
 maximum, the night-time sum, the number of hours above three probability levels, and the 24 hourly
 values) and added to the daily table. A LightGBM model, averaged over two seeds, predicts \code{dh} from this table with the
 absolute-error loss. This second level is needed because the sum of hourly expectations estimates a
-mean, whereas the metric rewards a median; it also corrects the hourly models with daily information.
+mean, whereas the metric rewards a median.
+
+\textbf{Station context} (\code{station\_context}). The daily table also contains the hourly predictions summed over the
+previous day, the next day and the surrounding month, and the level that the humidity sensor of the station reaches over a
+year, since each sensor has its own ceiling.
 
 \textbf{Daily level, distribution (30\%).} A LightGBM classifier on the same table predicts the probability
 of each one-hour class of duration; the median of this distribution is the prediction. It handles the
@@ -164,7 +170,8 @@ of inputs (two days before to two days after) and is trained on the daily absolu
 wet fractions as an auxiliary target (two seeds). Alone it is less accurate than the trees, but its errors differ.
 
 The weights (50/30/20) are round values chosen from weights learned without the evaluated stations on
-a faster protocol, before the full validation.
+a faster protocol, before the full validation. Averages below 0.3~h are then set to 0 and those above 23~h to 24~h
+($-0.004 \pm 0.001$~h).
 
 \textbf{Stacking without leakage.} The daily model is applied to stations the hourly models have never seen. To train it in the same conditions, the hourly predictions of the training stations are
 produced out-of-fold: the stations are split into five groups, and each group receives the
@@ -173,17 +180,18 @@ stations, are used at prediction time.
 
 \textbf{Settings.} Daily model: 800 trees, learning rate 0.05, 63 leaves, 30\% of the variables per
 tree. Hourly model: 300 trees, learning rate 0.1, 127 leaves. Distribution: 120 rounds, 31 leaves. Networks:
-AdamW, one-cycle learning rate, batches of 512, 8 and 10 epochs. Predictions are clipped to $[0, 24]$.
+AdamW, one-cycle learning rate, batches of 512, 8 and 10 epochs.
 A complete training takes \textbf{\fitMinutes~minutes on a Tesla T4}, for a budget of 6~hours.
 
-\section{Results}
+\section{Results}\label{sec:results}
 
 \textbf{Protocol.} The competition evaluates stations never seen in training, so we cross-validate
 by station: the 39 training stations are split into five groups and each group is predicted by a
 model trained on the four others (\code{scripts/cv.py}). Everything the model learns, including the
 hourly model and the label cleaning, is learned without the held-out stations. Scores are computed
 on the raw labels, and we report the mean of the per-station MAE over the 35 mainland stations,
-since all the test stations are in mainland France and each climate type has the same weight.
+since all the test stations are in mainland France. v4 to v6 are compared on a second split of the stations, which was
+not used to design v5 and v6.
 
 \begin{table}[h]
 \centering\small
@@ -194,70 +202,93 @@ Model & All years & 2021--2025 \\
 Constant prediction (median of the training set) & \maeMedian & \maeMedianRecent \\
 Humidity rule: $\widehat{\mathrm{dh}}$ = hours with relative humidity $\geq 90\%$ (\code{u9}) & \maeRule & \maeRuleRecent \\
 Baseline of the code kit (12 daily variables, position, calendar) & \maeKit & \maeKitRecent \\
-\textbf{Our model (v4)} & \textbf{\maeFull} & \textbf{\maeFullRecent} \\
+v4: hourly level, recent-year weighting, blend & 2.91 & 2.36 \\
+v5: v4 + simulated sensor & 2.90 & 2.33 \\
+\textbf{v6: v5 + station context} & \textbf{\maeFull} & \textbf{\maeFullRecent} \\
 \bottomrule
 \end{tabular}
 \caption{Cross-validated MAE in hours on unseen mainland stations (mean of the per-station MAE).}
 \label{tab:results}
 \end{table}
 
-On the years closest to the test years, our model reaches \maeFullRecent~h on unseen stations, against
+On the years closest to the test years, v6 reaches \maeFullRecent~h on unseen stations, against
 \maeKitRecent~h for the baseline of the kit and \maeRuleRecent~h for the usual humidity-threshold rule
-(Table~\ref{tab:results}). The error varies from \maeMin~h to \maeMax~h between stations
+(Table~\ref{tab:results}). It gains $0.045 \pm 0.010$~h on v4 and improves 29 of the 35 stations. The error varies from \maeMin~h to \maeMax~h between stations
 (Figure~\ref{fig:results}, right), and falls from about \maeOldYears~h on 2015--2018 to about
 \maeRecentYears~h on 2019--2025.
 
 \textbf{Where the remaining error comes from.} A large part of it is not weather. When at least 1~mm of
 rain falls in an hour, the sensor should read wet. We computed, per station and quarter, the share of
 such hours that it actually reports. On 2021--2025, the quarters where it misses 30\% of them or more are
-15\% of the days but 27\% of the error of v4, with a MAE of 5.1~h where it misses more than half,
-against 2.0~h where it misses less than 15\%. This indicator uses the labels, so it explains the error
-but cannot be used for prediction. Such periods are probably present in the test labels too, so the Kaggle
-score depends on the state of the sensors of the 14 test stations.
+15\% of the days but 27\% of the error of v4. This indicator uses the labels, so it cannot be used for prediction.
+Such periods are probably present in the test labels too.
 
 \begin{figure}[h]
 \centering
 \raisebox{6mm}{\includegraphics[width=0.47\linewidth]{figures/versions.pdf}}\hfill
 \includegraphics[width=0.47\linewidth]{figures/stations.pdf}
-\caption{Left: cross-validated MAE of the successive versions. v3 gives less weight to the years before
-2019, which costs accuracy on the whole period. Right: MAE of v4 at each mainland station, when held out (all years).}
+\caption{Left: cross-validated MAE of the successive versions (v4 to v6 on the second split). v3 gives less weight to the years before
+2019, which costs accuracy on the whole period. Right: MAE of v6 at each mainland station, when held out (all years).}
 \label{fig:results}
 \end{figure}
 
-\textbf{Kaggle.} v4 scores \textbf{2.432~h} on the public leaderboard (v3: 2.439~h; v3 without recent-year
-weighting: 2.534~h). Cross-validation gives 2.36~h and 2.38~h for v4 and v3 on 2021--2025, about
-0.07~h and 0.06~h below the public score, and ranks the three submissions in the same order.
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcccccc}
+\toprule
+ & v3, equal weights & v3 & v4 & v5 & v6 & v6 without sensor \\
+\midrule
+Cross-validation, 2021--2025 & 2.40 & 2.38 & 2.36 & 2.33 & \textbf{2.31} & -- \\
+Kaggle, public score & 2.534 & 2.439 & 2.428 & 2.443 & 2.453 & \textbf{2.415} \\
+\bottomrule
+\end{tabular}
+\caption{Cross-validation and public score (7 stations) of our submissions (--: not measured).}
+\label{tab:kaggle}
+\end{table}
+
+\textbf{Kaggle: the last gains are not confirmed.} Up to v4, both scores rank the versions in the same order
+(Table~\ref{tab:kaggle}). v5 and v6 are better in cross-validation and worse on the public leaderboard. Seven stations
+give a noisy score, but the gap is too large to ignore, so we looked for an optimism in our validation. It holds out
+stations, not years, whereas 2024 and 2026 are never seen. Slow variables can identify a period, for which other stations
+are in the training set. We therefore hid 2022 and 2025 from the training of the daily trees. On these two years, the station context added to v4
+no longer helps ($-0.011 \pm 0.006$~h when the years are seen, $+0.002 \pm 0.006$~h when they are hidden); in v6, where it
+comes with the second set of hourly predictions, the gain falls from $0.023 \pm 0.007$ to $0.017 \pm 0.008$~h.
+The validation is thus partly optimistic, which does not explain the whole gap.%ANNEES
 
 \section{Original contributions}
 
 \begin{enumerate}
-\item \textbf{Hourly wetness model stacked into the daily model} (\code{hourly\_stacking}). The
-daily target is the sum of hourly wet fractions that are available in the hourly files. We train a
-model of the hourly wet fraction on 3.3~million hours, with features that describe the dynamics
-around each hour, and feed its out-of-fold predictions, per station group, to the daily model. The
-daily model, trained on the absolute error, turns these hourly expectations into a median.
+\item \textbf{From the hour to the day} (\code{hourly\_stacking}, \code{neural\_hourly}). The daily target is the sum of
+hourly wet fractions that are available in the hourly files. We train two models of the hourly wet fraction on
+3.3~million hours, trees with features that describe the dynamics around each hour and a network that reads 72~hours of
+raw inputs, and feed their out-of-fold predictions to the daily models, which turn these hourly expectations into a
+median. Their errors differ: both together are better than either alone. This is by far our largest gain.
 
-\item \textbf{Neural sequence model of the hourly wetness} (\code{neural\_hourly}). A convolutional
-and recurrent network reads 72~hours of raw inputs around each day and predicts its 24 hourly wet
-fractions jointly. It is more accurate than the tree model at the hourly scale in every validation
-fold, and its errors differ: stacking both hourly models is better than either alone.
+\item \textbf{Simulated resistive sensor} (\code{simulated\_sensor}). In winter, at more than 200~km from the sea, the
+sensors miss 32\% of the rain hours, against 1\% at less than 30~km. INRAE confirmed that the sensor detects the current
+that flows through a drop. Our hypothesis, which is not confirmed, is that rain poor in salts conducts too little, and
+that long rain rinses the sensor. We simulate, hour by hour, a water film (rain and condensation minus evaporation), a
+stock of ions (deposited mostly near the sea, rinsed by rain) and the resulting current, close to zero when the
+water is frozen. The constants were fixed in advance, not fitted. Controls on a light hourly model support the mechanism: the gain of
+0.074~h falls to 0.002~h without ions, and disappears ($+0.003$~h) when the distances to the sea are shuffled between stations.
+In the complete model, the sensor gains 0.018 and 0.024~h on two splits of the stations, but both public scores are worse
+with it. We report it as an original idea whose benefit on new stations and years is not established.
 
-\item \textbf{Blend of three views of the day} (\code{direct\_gru}, \code{distribution\_model}). The
-metric rewards a median, which we estimate in three ways: trees trained on the absolute error,
-the median of a full predicted distribution, and a network that goes directly from 120~hours of weather to the
-daily duration. The network alone is less accurate than the trees, but it sees rawer data and fails on
-different days. The blend improves v3 on 29 of the 35 mainland stations.
+\item \textbf{Recent-year weighting} (\code{recent\_weighting}). The error falls from about \maeOldYears~h on 2015--2018 to
+\maeRecentYears~h on 2019--2025: the old labels are less reliable, and the test years are recent. Training days before 2019
+therefore weigh 0.25 in the daily models. This costs 0.05~h on all years but gains 0.024~h on 2021--2025, and 0.095~h on the
+public score of v3. Removing the old years completely is not better
+($+0.003 \pm 0.003$~h), nor is a weight of 0.1 ($+0.001 \pm 0.002$~h).
 \end{enumerate}
 
 \subsection*{Ablation study}
 
-Each element is a boolean parameter of \code{Model}. Table~\ref{tab:ablation} removes one element at a time
-from the final model (v4) and repeats the whole cross-validation. On 2021--2025, removing one of the two hourly models costs about 0.03~h, even though the other one partly
-compensates for it. Removing both costs 0.13~h: the hourly level is the core of the model. Removing the blend
-costs 0.017~h, and removing the three contributions 0.20~h.
+Each element is a boolean parameter of \code{Model}. Table~\ref{tab:ablation} removes one element at a time and repeats the
+whole cross-validation. The complete study was made on v4, and not repeated on v6; the elements added later are removed
+from the first version that contains them. Removing both hourly models costs 0.13~h: the hourly level is the core of the model.
 The recent-year weighting and the label cleaning help on the recent years but hurt on all years: we kept
-them because the test years are 2024 and 2026. The daily aggregates of the hourly data (\code{hourly\_features})
-no longer bring anything once the hourly models are there.
+them because the test years are 2024 and 2026. On v6, the weighting was removed from the daily trees only (80\% of the
+blend, not the cleaning nor the direct network): the effect is smaller.
 
 \begin{table}[h]
 \centering\small
@@ -266,21 +297,24 @@ no longer bring anything once the hourly models are there.
  & \multicolumn{2}{c}{2021--2025} & \multicolumn{2}{c}{All years} \\
 Element removed & MAE & Effect & MAE & Effect \\
 \midrule
-None (v4) & 2.360 & & 2.911 & \\
-\midrule
-\code{hourly\_stacking} (contribution 1) & 2.395 & $+0.035 \pm 0.008$ & 2.951 & $+0.040$ \\
-\code{neural\_hourly} (contribution 2) & 2.387 & $+0.027 \pm 0.006$ & 2.950 & $+0.039$ \\
-\code{direct\_gru} and \code{distribution\_model} (contribution 3) & 2.377 & $+0.017 \pm 0.005$ & 2.916 & $+0.005$ \\
-Whole hourly level (contributions 1 and 2) & 2.492 & $+0.132 \pm 0.010$ & 3.072 & $+0.161$ \\
-The three contributions & 2.564 & $+0.204 \pm 0.013$ & 3.134 & $+0.222$ \\
-\midrule
+\multicolumn{5}{l}{\emph{Removed from v4} (2.360~h on 2021--2025, 2.911~h on all years)} \\
+Contribution 1: \code{hourly\_stacking} and \code{neural\_hourly} & 2.492 & $+0.132 \pm 0.010$ & 3.072 & $+0.161$ \\
+\quad \code{hourly\_stacking} only (trees) & 2.395 & $+0.035 \pm 0.008$ & 2.951 & $+0.040$ \\
+\quad \code{neural\_hourly} only (network) & 2.387 & $+0.027 \pm 0.006$ & 2.950 & $+0.039$ \\
+Contribution 3: \code{recent\_weighting} & 2.384 & $+0.024 \pm 0.011$ & 2.864 & $-0.048$ \\
+\code{direct\_gru} and \code{distribution\_model} & 2.377 & $+0.017 \pm 0.005$ & 2.916 & $+0.005$ \\
 \code{label\_cleaning} & 2.390 & $+0.030 \pm 0.014$ & 2.883 & $-0.029$ \\
-\code{recent\_weighting} & 2.384 & $+0.024 \pm 0.011$ & 2.864 & $-0.048$ \\
 \code{physical\_features} & 2.376 & $+0.016 \pm 0.004$ & 2.922 & $+0.011$ \\
-\code{hourly\_features} & 2.357 & $-0.003 \pm 0.002$ & 2.905 & $-0.007$ \\
+\midrule
+\multicolumn{5}{l}{\emph{Removed from v5} (2.333 and 2.898~h), \emph{then from v6} (2.311 and 2.878~h), second split of the stations} \\
+Contribution 2: \code{simulated\_sensor} & 2.356 & $+0.024 \pm 0.009$ & 2.907 & $+0.009$ \\
+\code{station\_context} & 2.333 & $+0.021 \pm 0.005$ & 2.898 & $+0.020$ \\
+\midrule
+\multicolumn{5}{l}{\emph{Removed from v6, daily trees only} (2.311 and 2.874~h), first split of the stations} \\
+Contribution 3: \code{recent\_weighting} & 2.319 & $+0.008 \pm 0.003$ & 2.856 & $-0.018$ \\
 \bottomrule
 \end{tabular}
-\caption{Ablation study of v4: cross-validated MAE (h), mean of the 35 mainland stations, never seen in training.
+\caption{Ablation study: cross-validated MAE (h), mean of the 35 mainland stations, never seen in training.
 A positive effect means that the element helps ($\pm$ standard error of the paired difference between stations).}
 \label{tab:ablation}
 \end{table}
@@ -302,9 +336,12 @@ CatBoost; TabM; Transformer on the hourly sequence & $+0.09$; $+0.08$; $+0.18$ \
 SIM2 soil moisture; satellite radiation; MODIS night temperature & between $-0.003$ and $+0.001$ \\
 M\'et\'eo-France ground stations; all external sources together & $+0.007$; $+0.010$ \\
 \multicolumn{2}{l}{\emph{Variables added}} \\
-Neighbouring INRAE stations; station profile & $+0.016$; $+0.031$ \\
-Relief; separate models for two seasons & $+0.046$; $+0.015$ \\
-Eight groups (sensor physics, night length, previous state\dots), together & $-0.009 \pm 0.004$ \\
+Neighbouring INRAE stations; station profile; relief & $+0.016$; $+0.031$; $+0.046$ \\
+Fog, frost, storm and hail observed by M\'et\'eo-France & $+0.026 \pm 0.012$ \\
+Eight groups of variables (sensor physics, night length\dots) & $-0.009 \pm 0.004$ \\
+\multicolumn{2}{l}{\emph{Settings of v4 and v5}} \\
+Position and altitude of the station removed & $+0.018 \pm 0.006$ \\
+Other settings of the trees; Huber loss; fitted sensor constants & between $-0.001$ and $+0.005$ \\
 \multicolumn{2}{l}{\emph{Cleaning by rain detection instead of residual drift}} \\
 Sensor missing more than 50\%, 40\%, 30\%, 20\% of the rainy hours & $+0.033$; $+0.043$; $+0.059$; $+0.077$ \\
 \bottomrule
@@ -319,18 +356,18 @@ a stricter threshold. Our reading is that the evaluated stations have faulty per
 sensors then predicts too much wetness for them.
 
 A leaf water balance simulator proposed in the team (7 parameters, no learning) reaches 3.46~h on all years,
-as good as the kit baseline: wetness is mostly governed by rain, humidity and radiation. It adds nothing
-to the stacked model, which learns the same dynamics.
+as good as the kit baseline, but adds nothing to the stacked model.
 
 \section{Limits and next steps}
 
 \begin{itemize}
 \item \textbf{The error is local.} A model that has already seen the station gains about 0.11~h: the
 limit is what 39 stations can teach about an unknown sensor and site, not the size of the model.
-\item \textbf{Validation by station only.} The test years are also unseen years; a validation that
-holds out both stations and years would be closer to the competition.
-\item \textbf{Daily rain is shifted.} We found that the distributed daily rain runs from 6:00 to 6:00 the next day,
-whereas wetness runs from 0:00 to 24:00. The hourly rain we use is correctly dated; realigning the daily one changes nothing ($+0.002 \pm 0.001$~h).
+\item \textbf{Validation must hold out years too.} Holding out stations only made v5 and v6 look better than they are on
+Kaggle. Stations and years should be hidden together from the start.
+\item \textbf{Sensor hypothesis.} Measuring the conductivity of the rain, or knowing the replacement dates, would test it.
+\item \textbf{Daily rain is shifted.} We found, and INRAE confirmed, that the daily rain runs from 6:00 to 6:00 the next day,
+whereas wetness runs from 0:00 to 24:00. Realigning it changes nothing ($+0.002 \pm 0.001$~h), as the hourly rain is correctly dated.
 \end{itemize}
 
 \section{Reproducibility, compliance and external data}
@@ -346,17 +383,25 @@ when one is available (\code{src/neural.py} and \code{src/direct.py}).
 submission; \code{python scripts/cv.py -{}-params '\{"label\_cleaning": false\}'} for a cross-validated
 ablation.
 \item \textbf{Rules.} No data from the test stations and no data from 2024 or 2026 are used in
-\code{fit}; the inputs of the test years are only read by \code{predict}. Models and settings were
-chosen on our cross-validation, not on Kaggle scores.
+\code{fit}; the inputs of the test years are only read by \code{predict}. v1 to v6 were
+chosen on our cross-validation. The public scores of v5 and v6 led us to the stricter check above and to one more submission, v6 without
+the simulated sensor; no parameter was tuned on them.
 \item \textbf{External data.} None: the model uses only the data distributed on Kaggle~\cite{fp}.
 \end{itemize}
 
 \section{Declaration of the use of generative AI}
 
-Claude Code (Anthropic, model Claude Fable 5.2) was used throughout this work: to explore the data,
-to write the feature engineering, the model, the cross-validation and figure scripts, to run the
-experiments reported here, and to write a first draft of this report. \emph{[To be completed by the
-team: what was reviewed, changed or written by the team members.]}
+One tool was used throughout: Claude Code (Anthropic, model Claude Fable 5.2).
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \textbf{Code.} The code was produced by Claude: data preparation, models, cross-validation, figures.
+\item \textbf{Tests, training, writing.} Claude planned, launched and monitored the experiments and the training
+runs, and computed the results reported here. It also searched the literature and drafted this report and the slides.
+\item \textbf{Ideas.} The team set the directions, decided what to keep, to submit and to present, and chose the three
+contributions. The hourly model stacked in the daily model was in the design written by a team member on the first day,
+and Claude had started a similar one the same morning. Simulating the sensor came from the questions of the team
+on its state and its measuring principle; Claude proposed the equations. Weighting the recent years came from a
+series of variants proposed and tested by Claude, and was retained by the team.
+\end{itemize}
 
 {\small
 \begin{thebibliography}{9}\setlength{\itemsep}{0pt}

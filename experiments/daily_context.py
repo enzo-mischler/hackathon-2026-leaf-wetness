@@ -82,6 +82,18 @@ def frames2():
         yield i, pd.concat([d, a], axis=1), pd.concat([e, b], axis=1), ref
 
 
+def frames_plain():
+    """Same tables without any simulated sensor, and without the second set of hourly predictions."""
+    if not os.path.exists(B.path(4, "ctxp.pkl")):
+        for i, dtr, htr, dte, hte in B.tables():
+            z = {k: np.load(B.path(i, f"{k}_s0.npz")) for k in "pq"}
+            r = [context(B.stack(d, h, *(z[k][a] if a == "oof" else z[k][a][0] for k in "pq")))
+                 for d, h, a in ((dtr, htr, "oof"), (dte, hte, "test"))]
+            pickle.dump(r, open(B.path(i, "ctxp.pkl"), "wb"))
+    for i in range(5):
+        yield (i, *pickle.load(open(B.path(i, "ctxp.pkl"), "rb")), pickle.load(open(B.path(i, "ref.pkl"), "rb")))
+
+
 def frames():
     """Daily tables of each fold, saved once (the hourly tables need a lot of memory)."""
     if not os.path.exists(B.path(4, "ctx.pkl")):
@@ -105,10 +117,13 @@ def frames():
 VARIANTS = {"base": ((), .25, 2019), "next": (("cx_",), .25, 2019), "hum": (("hx_",), .25, 2019),
             "stack": (("alt_",), .25, 2019), "all": (("cx_", "hx_", "alt_"), .25, 2019),
             "w0": ((), 0., 2019), "w10": ((), .1, 2019), "r2021": ((), .25, 2021), "r2021_w10": ((), .1, 2021)}
+VARIANTS.update({"plain": ((), .25, 2019), "plain_next": (("cx_",), .25, 2019), "plain_hum": (("hx_",), .25, 2019),
+                 "plain_both": (("cx_", "hx_"), .25, 2019)})
 ALL = ("cx_", "hx_", "alt_")
 VARIANTS.update({"all_sim": (ALL + ("sd_",), .25, 2019), "all_side": (ALL + ("c2_",), .25, 2019),
                  "all_state": (ALL + ("st_",), .25, 2019), "all2": (ALL + ("sd_", "c2_", "st_"), .25, 2019),
                  "all_r2021": (ALL, .25, 2021),
+                 "all_w100": (ALL, 1., 2019),                          # v6 without the recent-year weighting
                  "all_slow": (ALL, .25, 2019, dict(learning_rate=.025, n_estimators=1600)),
                  "all_small": (ALL, .25, 2019, dict(num_leaves=31, n_estimators=1200)),
                  "all_col": (ALL, .25, 2019, dict(colsample_bytree=.15, n_estimators=1000))})
@@ -116,7 +131,7 @@ VARIANTS.update({"all_sim": (ALL + ("sd_",), .25, 2019), "all_side": (ALL + ("c2
 if __name__ == "__main__":
     HIDE = [int(x) for x in os.environ.get("HIDE", "").split(",") if x]      # years hidden from the daily models
     out = {n: [] for n in sys.argv[1:]}
-    for i, d, e, ref in (frames2 if any(len(VARIANTS[n][0]) > 1 for n in out) else frames)():
+    for i, d, e, ref in (frames_plain if all(n.startswith("plain") for n in out) else frames2 if any(len(VARIANTS[n][0]) > 1 for n in out) else frames)():
         yr = d.date.dt.year.values
         for n in out:
             t = time.time()

@@ -21,9 +21,19 @@
    2.381
   ],
   [
-   "v4: + blend (final)",
-   2.911,
-   2.361
+   "v4: + blend",
+   2.907,
+   2.356
+  ],
+  [
+   "v5: + simulated sensor",
+   2.898,
+   2.333
+  ],
+  [
+   "v6: + station context",
+   2.878,
+   2.311
   ]
  ],
  "missing": []

@@ -2,7 +2,7 @@
 
 Usage
 -----
-    python scripts/make_figures.py --oof submissions/cv_v4.csv --results docs/report/results.json
+    python scripts/make_figures.py --oof submissions/cv_v6.csv --results docs/report/results.json
 
 --oof      out-of-fold predictions written by scripts/cv.py (station_id, date, dh, truth, err)
 --results  JSON {"versions": [[label, mae, mae 2021-2025], ...]} : mean MAE over the mainland stations
@@ -79,7 +79,7 @@ def fig_versions(results, out):
     ax.scatter([r[1] for r in rows], y, s=24, facecolor="white", edgecolor=INK2, zorder=3, label="All years")
     ax.set_yticks(y, [r[0] for r in rows])
     ax.tick_params(axis="y", colors=INK)
-    ax.set_xlim(2.1, 3.8)
+    ax.set_xlim(2.0, 3.8)
     ax.set_ylim(-0.5, len(rows) - 0.5)
     ax.set_xlabel("MAE on unseen mainland stations (h)")
     ax.grid(axis="y", visible=False)
@@ -123,7 +123,7 @@ def fig_scatter(oof, out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--oof", default="submissions/cv_v4.csv")
+    ap.add_argument("--oof", default="submissions/cv_v6.csv")
     ap.add_argument("--results", default="docs/report/results.json")
     ap.add_argument("--out", default="docs/report/figures")
     a = ap.parse_args()

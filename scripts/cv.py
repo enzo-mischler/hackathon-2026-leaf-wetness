@@ -40,9 +40,8 @@ def main():
 
     t0 = time.time()
     st = F.read_stations(a.train)
-    ht = F.hourly_table(F.read_hourly(a.train), st if params.get("physical_features", True) else None)
-    d = F.daily_table(F.read_daily(a.train), st, F.daily_from_hourly(ht))
-    ht = Model(**params).add_sensor(ht, st)
+    ht, agg = Model(**params).hourly_tables(a.train, st)
+    d = F.daily_table(F.read_daily(a.train), st, agg)
     fold = _station_folds(d.station_id.values, a.folds, a.seed)
     hfold = ht.station_id.map(pd.Series(fold, index=d.station_id.values).groupby(level=0).first()).values
     print(f"tables built in {time.time() - t0:.0f} s ; params {params}", flush=True)

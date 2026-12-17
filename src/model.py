@@ -6,8 +6,18 @@ Interface (see docs/code_kit_README.md)
     fit(train_dir, external_dir=None)      all the preprocessing and the training; returns self
     predict(test_dir, external_dir=None)   DataFrame ['station_id', 'date', 'dh'], dh in hours (0 to 24)
 
-Contributions (all True by default, each can be disabled for the ablation study)
--------------------------------------------------------------------------------
+The default model is version 6. Every element below is True by default and can be disabled.
+
+Original contributions
+----------------------
+    hourly_stacking, neural_hourly   1. from the hour to the day: two models of the hourly wet fraction, whose
+                                     out-of-fold predictions are given to the daily models
+    simulated_sensor                 2. output of a simulated resistive sensor (water film, ions, frost) in the
+                                     hourly trees, see features.simulated_sensor
+    recent_weighting                 3. the training days before recent_from weigh old_weight
+
+Elements of the model
+---------------------
     hourly_features   daily aggregates of the hourly inputs (hours of high humidity, of low dew-point
                       depression, of rain, night-time statistics, 24-hour humidity profile, ...)
     hourly_stacking   a model of the hourly wetness fraction (target h of the hourly files), whose
@@ -22,18 +32,25 @@ Contributions (all True by default, each can be disabled for the ablation study)
                       (25 classes of one hour) and returns the median of that distribution
     direct_gru        a neural network that reads 120 hours of inputs and predicts the duration of
                       the day directly (see direct.py)
+    physical_features  hourly variables taken from the physical models of leaf wetness
+    station_context   the daily models also read the neighbouring days, the level of the humidity sensor of
+                      the station (features.station_context), and a second set of hourly predictions (trees
+                      trained without the discarded days, network that reads the simulated sensor, or with
+                      another random seed when simulated_sensor is False); needs both hourly models
+
+snap_low, snap_high: predictions below 0.3 h become 0, above 23 h become 24 (None: disabled).
+Version 4 is the model with simulated_sensor=False, station_context=False, snap_low=None, snap_high=None.
 
 The daily model is a gradient-boosted tree model trained on the absolute error, the competition
 metric, averaged over daily_seeds random seeds. The final prediction is a weighted average of the
 daily model and of the last two models (BLEND, weights rescaled when a model is disabled). With
-distribution_model=False, direct_gru=False and daily_seeds=1, the model is version 3.
+distribution_model=False, direct_gru=False and daily_seeds=1, version 4 becomes version 3.
 No external data are used. Nothing is learned from the test folder.
 
-Options under test (experiments/RESULTS.md), all off by default: the default model is version 4
+Options tested and not kept (experiments/RESULTS.md), all off by default
 -------------------------------------------------------------------------------
     zero_threshold, full_threshold   predict 0 (24) when the distribution model gives the dry (24 h)
                                      class a probability above the threshold
-    snap_low, snap_high              predictions below snap_low become 0, above snap_high become 24
     blend                            "mean", or "median": weighted median of the three models
     fold_average                     levels ("hourly", "neural", "daily") whose prediction is the
                                      average of the fold models and of the complete model
@@ -41,7 +58,6 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
     sea_distance                     distance to the sea added to the daily table (the sensors miss more
                                      rain inland, in winter)
     sensor_features                  distance to the sea and rain event in the hourly tree model
-    simulated_sensor                 output of a simulated resistive sensor in the hourly tree model
     calibrated_sensor                a second simulated sensor, its constants chosen on the training stations
     hourly_cleaning                  "trees" or "all": the hourly trees (and the hourly network) are trained a
                                      second time without the days discarded by the label cleaning
@@ -52,11 +68,6 @@ Options under test (experiments/RESULTS.md), all off by default: the default mod
     hourly_seeds, neural_seeds       number of trainings averaged for each hourly model
     poisson_features                 quartiles of the duration, from the Poisson binomial law of the
                                      24 hourly predictions
-    station_context                  the daily models also read the neighbouring days, the level of the humidity
-                                     sensor of the station (features.station_context), and a second set of
-                                     hourly predictions (trees trained without the discarded days, network
-                                     that reads the simulated sensor, or with another
-                                     random seed when simulated_sensor is False)
     neural_daily_loss                weight of the error on the daily sum in the loss of neural.py
 """
 import os
@@ -156,11 +167,11 @@ class Model:
                  physical_features=True, recent_weighting=True,
                  distribution_model=True, direct_gru=True, daily_seeds=2, direct_seeds=2, old_weight=0.25, recent_from=2019,
                  n_folds=5, cleaning_window=31, cleaning_threshold=3.0, seed=0, n_jobs=-1,
-                 zero_threshold=None, full_threshold=None, snap_low=None, snap_high=None, blend="mean",
+                 zero_threshold=None, full_threshold=None, snap_low=0.3, snap_high=23, blend="mean",
                  fold_average=(), use_location=True, station_weights=None, daily_params=None, monotone=False,
                  hourly_seeds=1, neural_seeds=1, poisson_features=False, neural_daily_loss=0.0,
-                 sea_distance=False, sensor_features=False, simulated_sensor=False, simulated_networks=False,
-                 calibrated_sensor=False, hourly_cleaning=None, station_context=False):
+                 sea_distance=False, sensor_features=False, simulated_sensor=True, simulated_networks=False,
+                 calibrated_sensor=False, hourly_cleaning=None, station_context=True):
         self.hourly_features = hourly_features      # daily aggregates of the hourly files
         self.hourly_stacking = hourly_stacking      # contribution 1
         self.neural_hourly = neural_hourly          # contribution 2
@@ -187,7 +198,8 @@ class Model:
         self.neural_daily_loss, self.sea_distance = neural_daily_loss, sea_distance
         self.sensor_features, self.simulated_sensor = sensor_features, simulated_sensor
         self.simulated_networks, self.calibrated_sensor = simulated_networks, calibrated_sensor
-        self.hourly_cleaning, self.station_context = hourly_cleaning, station_context
+        # the station context reads the predictions of both hourly models
+        self.hourly_cleaning, self.station_context = hourly_cleaning, station_context and hourly_stacking and neural_hourly
         self.n_jobs = min(MAX_THREADS, os.cpu_count() or 1) if n_jobs == -1 else n_jobs
 
     # ------------------------------------------------------------------ tables
@@ -195,12 +207,19 @@ class Model:
     def _tables(self, folder):
         need_hourly = self.hourly_features or self.hourly_stacking or self.neural_hourly or self.direct_gru
         st = F.read_stations(folder)
-        ht = F.hourly_table(F.read_hourly(folder), st if self.physical_features else None) if need_hourly else None
-        agg = F.daily_from_hourly(ht) if need_hourly else None
-        return F.daily_table(F.read_daily(folder), st, agg), self.add_sensor(ht, st)
+        ht, agg = self.hourly_tables(folder, st) if need_hourly else (None, None)
+        return F.daily_table(F.read_daily(folder), st, agg), ht
+
+    def hourly_tables(self, folder, st):
+        """Hourly table with the simulated sensor, and its daily aggregates (also used by scripts/cv.py)."""
+        # the simulated sensor needs the physical variables, even when the models do not read them
+        ht = F.hourly_table(F.read_hourly(folder), st if self.physical_features or self.simulated_sensor else None)
+        unread = [] if self.physical_features else [c for c in F.PHYSICAL if c in ht]
+        agg = F.daily_from_hourly(ht.drop(columns=unread))
+        return self.add_sensor(ht, st).drop(columns=unread), agg
 
     def add_sensor(self, ht, st):
-        """Simulated sensors, added to the hourly table (also called by scripts/cv.py)."""
+        """Simulated sensors, added to the hourly table."""
         self.stations_ = st
         if self.sensor_features:
             ht = F.sensor_features(ht, st)
